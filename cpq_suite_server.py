@@ -25,6 +25,7 @@
 """
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -32,9 +33,30 @@ import secrets as _secrets
 import sys
 import traceback
 import urllib.parse
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+_RUNTIME_STARTED_AT = datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _source_digest() -> str:
+    """启动时对关键源文件取指纹；之后修改文件不会改变这个进程的身份。"""
+    digest = hashlib.sha256()
+    for name in ("cpq_suite_server.py", "cpq_agent_server.py", "cpq_wf.py",
+                 "tech_app/backend/main.py"):
+        with open(os.path.join(SCRIPT_DIR, name), "rb") as source:
+            digest.update(name.encode("utf-8"))
+            digest.update(source.read())
+    return digest.hexdigest()[:16]
+
+
+_RUNTIME_SOURCE_DIGEST = _source_digest()
+
+
+def runtime_identity() -> dict:
+    """供验收辨认进程实际加载的源码，不暴露环境变量或密钥。"""
+    return {"started_at": _RUNTIME_STARTED_AT, "source_digest": _RUNTIME_SOURCE_DIGEST}
 
 for _stream in (sys.stdout, sys.stderr):
     try:
@@ -621,6 +643,20 @@ class Handler(BaseHTTPRequestHandler):
         # 只认 X-Internal-Token（与 /agents/* 同一套 fail-closed 判定）。
         # PG / schema 不可用时回 503 + 原因 —— 绝不回空表：那会被读侧误判成
         # "库里没有可复用零件"（正是本批要消灭的假象）。
+        if path == "/wf/tech/process-routing" and self.command == "GET":
+            if not self._internal_token_ok():
+                self._send_json(403, {"ok": False, "error": "内部令牌校验失败"})
+                return True
+            try:
+                import cpq_process_routing
+                result = (cpq_process_routing.packaging_candidates() if arg('mode') == 'packaging_candidates'
+                          else cpq_process_routing.lookup(arg("product_item_code"), arg("name")))
+                # PG dates/Decimal/large IDs retain lossless JSON strings.
+                result = json.loads(json.dumps(result, default=str))
+                self._send_json(200, {"ok": True, **result})
+            except Exception:
+                self._send_json(503, {"ok": False, "error": "DA 工艺路线数据库不可用，请检查字段映射及连接"})
+            return True
         if path == "/wf/tech/kb/snapshot" and self.command == "GET":
             if not self._internal_token_ok():
                 self._send_json(403, {"ok": False, "error": "内部令牌校验失败"})
@@ -657,27 +693,77 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(200, {"tasks": cpq_wf.inbox(user)})
             elif path == "/wf/card" and m == "GET":
                 self._send_json(200, cpq_wf.card_detail(arg("session_id"), user))
-            elif path == "/wf/card/sync" and m == "POST":
+            # 报价卡片同步：industry 原样透传，cpq_wf.sync_card() 非空才写、留空不猜，
+            # 老卡片保持原值（读回空串）。
+            elif path == "/wf/card/sync" and m == "POST":  # payload(session_id/title/customer/project_name/current_step/industry)
                 d = self._read_json()
                 card = cpq_wf.sync_card(d.get("session_id", ""), user, d.get("title", ""),
                                         d.get("customer", ""), d.get("project_name", ""),
-                                        d.get("current_step"))
+                                        d.get("current_step"), industry=d.get("industry", ""))
                 self._send_json(200, {"ok": True, "card": card})
             elif path == "/wf/card/step-data" and m == "GET":
                 # 某一步确认时的表单快照：接手人用它恢复前面步骤的表格
-                self._send_json(200, {"ok": True,
-                                      "data": cpq_wf.step_snapshot(arg("session_id"), arg("step_no"))})
+                import cpq_quote_workspace
+                body = {"ok": True,
+                        "data": cpq_quote_workspace.read_snapshot(arg("session_id"), arg("step_no"))}
+                # 第 5 步「报价方案」额外带出**历史报价版本**（只读；Spec
+                # `packaging-quote-version-persistence.md` §2.2/§3.4）：重开这张卡片要能
+                # 列出历次报价并打开旧版本，而不只是看到被同名覆盖的最后一份。
+                try:
+                    step_no = int(arg("step_no") or 0)
+                except (TypeError, ValueError):
+                    step_no = 0
+                if step_no == cpq_wf.QUOTE_VERSION_STEP and arg("session_id"):
+                    state = cpq_wf.quote_version_state(arg("session_id"))
+                    body["packaging_quote_versions"] = state.get("versions") or []
+                    body["latest_quote_version"] = state.get("latest") or {}
+                self._send_json(200, body)
             elif path == "/wf/card/step-start" and m == "POST":
                 d = self._read_json()
                 card = cpq_wf.start_step(d.get("session_id", ""), d.get("step_no"), user)
                 self._send_json(200, {"ok": True, "card": card})
+            elif path == '/wf/card/pricing-save' and m == 'POST':
+                import cpq_quote_workspace
+                d=self._read_json()
+                self._send_json(200,cpq_quote_workspace.save_pricing(d.get('session_id',''),d.get('step_no'),
+                    d.get('inputs') or {},user,expected_cost_fingerprint=d.get('cost_fingerprint','')))
+            elif path == "/wf/card/cost-apply" and m == "POST":
+                import cpq_cost_receive
+                d=self._read_json()
+                self._send_json(200,cpq_cost_receive.apply(d.get('session_id',''),d.get('task_id',''),user))
             elif path == "/wf/card/step-done" and m == "POST":
                 d = self._read_json()
                 out = cpq_wf.complete_step(d.get("session_id", ""), d.get("step_no"), user,
                                            d.get("snapshot", ""))
                 self._send_json(200, {"ok": True, **out})
+            elif path == "/wf/quote-files" and m == "POST":
+                import cpq_quote_files
+                if int(self.headers.get('Content-Length') or 0)>24*1024*1024:
+                    self._send_json(413,{'ok':False,'error':'附件请求过大，单文件上限16MB'})
+                    return True
+                d=self._read_json()
+                if d.get('bind'):
+                    files=cpq_quote_files.bind(d.get('session_id',''),d.get('refs') or [],user)
+                    self._send_json(200,{'ok':True,'files':files})
+                else:
+                    ref=cpq_quote_files.save(d.get('name'),d.get('data'),user,d.get('session_id') or '')
+                    self._send_json(200,{'ok':True,'file':ref})
+            elif path == "/wf/quote-files/content" and m == "GET":
+                import cpq_quote_files
+                self._send_json(200,{'ok':True,'file':cpq_quote_files.read_file(arg('session_id'),arg('file_id'),user)})
+            elif path == "/wf/quote-files" and m == "GET":
+                import cpq_quote_files
+                self._send_json(200,{'ok':True,'files':cpq_quote_files.list_session(arg('session_id'),user)})
+            elif path == "/wf/task/files" and m == "GET":
+                import cpq_quote_files
+                task=cpq_wf.task_detail(arg('task_id'),user)
+                self._send_json(200,{'ok':True,'files':cpq_quote_files.task_files(task,user)})
             elif path == "/wf/task/send" and m == "POST":
                 d = self._read_json()
+                if d.get('task_kind')==cpq_wf.TASK_KIND_TECH_NEW:
+                    import cpq_quote_files
+                    d['payload']=dict(d.get('payload') or {})
+                    d['payload']['attachment_refs']=cpq_quote_files.list_session(d.get('session_id',''),user)
                 out = cpq_wf.send_task(d.get("session_id", ""), user, d.get("target_type", ""),
                                        d.get("target_role_code", ""), d.get("target_user_id", ""),
                                        d.get("note", ""),
@@ -821,6 +907,9 @@ class Handler(BaseHTTPRequestHandler):
         return True
 
     def do_GET(self):
+        if self.path.split("?", 1)[0] == "/suite/health":
+            self._send_json(200, {"ok": True, **runtime_identity()})
+            return
         if self._dispatch_agent("do_GET"):
             return
         if self._dispatch_auth():
@@ -865,6 +954,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_error(404)
 
     def do_PUT(self):
+        if self._dispatch_agent("do_PUT"):
+            return
         # /auth/* 的新端点（改账号、改本人资料/密码/账号级设置）走 PUT，
         # 不分发就会变成 404 而不是该有的 401/403/400。
         if self._dispatch_auth():

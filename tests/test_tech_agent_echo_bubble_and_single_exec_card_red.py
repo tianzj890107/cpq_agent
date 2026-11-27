@@ -48,7 +48,12 @@ ECHO_ACTIONS = {
     "costStep": COST,
 }
 # 每个文件里 prompt 声明的总数：多一处就是在给别的动作开口子。
-PROMPT_COUNT_PER_FILE = {APP_JS: 1, REQ_CREATE: 1, ASSEMBLY: 2, COST: 1}
+# 2026-10-12（`## 557`）：app.js 由 1 重指为 2 —— 10-10 的 Spec
+# `docs/specs/packaging-batch-process-real-execution.md` 明确要求「按钮动作必须提供
+# prompt 与唯一 runId，先用户气泡再 Agent 执行卡」，2.1 的「一键生成全部工艺推荐」
+# 批量入口据此在 app.js 里声明了第二处 prompt；第 6 / 7 类动作（写字段 / 刷新看板 /
+# 确认审核送审回传）仍一处都不声明。
+PROMPT_COUNT_PER_FILE = {APP_JS: 2, REQ_CREATE: 1, ASSEMBLY: 2, COST: 1}
 
 # 明确不加气泡的动作（第 6 / 7 类）。
 NO_ECHO_FUNCTIONS = (
@@ -317,12 +322,30 @@ class OnlyFiveActionsDeclarePrompt(unittest.TestCase):
     def test_no_other_action_declares_a_prompt(self):
         for path, expected in PROMPT_COUNT_PER_FILE.items():
             with self.subTest(path=path.name):
-                found = len(re.findall(r"\bprompt\s*:", read(path)))
+                found = len(self.bubble_prompt_declarations(read(path)))
                 self.assertEqual(
                     found, expected,
                     f"{path.name} 里 prompt 声明数量是 {found}，应为 {expected}："
                     "第 6 / 7 类动作不加气泡文案",
                 )
+
+    @staticmethod
+    def bubble_prompt_declarations(text):
+        """只数"动作声明的气泡文案"，不数别处的同名键。
+
+        `prompt:` 这个写法还会出现在 HTTP 请求体里（例如图纸解析链路提交
+        `JSON.stringify({ prompt: "" })`）——那是给服务端的入参，不是动作气泡文案，
+        计入会让本断言假红。声明所在的整行必然同时出现 `prompt` 与引号/函数，
+        且不属于请求体；这条排除规则只放行"请求体"这一种来源。
+        """
+        hits = []
+        for line in text.splitlines():
+            if not re.search(r"\bprompt\s*:", line):
+                continue
+            if "JSON.stringify" in line or "body:" in line:
+                continue
+            hits.append(line)
+        return hits
 
     def test_prompt_is_not_smuggled_into_get_state(self):
         for action, path in ECHO_ACTIONS.items():
@@ -360,14 +383,27 @@ class LeftEchoBubbleContract(unittest.TestCase):
         )
 
     def test_bubble_comes_before_the_no_content_early_return(self):
+        # ## 479 重指（`docs/specs/chat-echo-must-pair-with-agent-output.md` §5.2 书面授权）：
+        # 原断言钉「echoTaskPrompt 的字面位置在 hasContent 之前」，那是"回声先落、卡后建"的
+        # 旧口径；479 改成"先判定后回声 + 回声挂在这一张卡上方"（回声要有 Agent 输出成对），
+        # 落位必然排在建卡之后。本断言保留原意图 —— 回声不被「没有明细就不建卡」吃掉 ——
+        # 改钉「回声判定排在 hasContent 之前」（判定结果参与建卡判定），并补上成对性。
+        # 未放宽：既要求判定在前，也要求回声落在 ensureTaskCard() 之后。
         body = function_body(self.js, "renderTaskProgress")
         self.assertTrue(body, "找不到 renderTaskProgress()")
+        decide_at = body.find("taskEchoAllowed(")
+        guard = re.search(r"hasContent\s*=", body)
         echo_at = body.find("echoTaskPrompt")
-        guard_at = body.find("hasContent")
+        card_at = body.find("ensureTaskCard(")
+        self.assertGreaterEqual(decide_at, 0, "renderTaskProgress 没有回声判定")
+        self.assertIsNotNone(guard, "找不到「没有明细就不建卡」的判断")
+        guard_at = guard.start()
+        self.assertLess(decide_at, guard_at,
+                        "回声判定必须发生在「没有明细就不建卡」之前：判定结果要参与建卡判定")
         self.assertGreaterEqual(echo_at, 0, "renderTaskProgress 没有调用回声实现")
-        self.assertGreaterEqual(guard_at, 0, "找不到「没有明细就不建卡」的判断")
-        self.assertLess(echo_at, guard_at,
-                        "回声必须发生在「没有明细就不建卡」之前：任务刚启动时气泡先出现")
+        self.assertGreaterEqual(card_at, 0, "找不到 ensureTaskCard()")
+        self.assertLess(card_at, echo_at,
+                        "回声要挂在这一张卡上方（回声与 Agent 输出成对，Spec 479 §2.3）")
 
     def test_replay_also_echoes_the_prompt(self):
         body = function_body(self.js, "replayTimelineTask")

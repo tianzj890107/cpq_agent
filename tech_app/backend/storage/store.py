@@ -85,7 +85,7 @@ def sync_geometry(project_id: str) -> None:
 def source_path(project_id: str) -> Optional[Path]:
     """对外服务/读取原图的本地路径(S3 后端下必要时回源拉取)。"""
     meta = load_meta(project_id)
-    if not meta:
+    if not meta or not meta.get('source_path'):
         return None
     return _blob().local_path(f"{project_id}/{meta['source_path']}")
 
@@ -134,6 +134,16 @@ def create_project(
     _meta().put_meta(project_id, meta)
     audit(project_id, "create_project", {"source": source_filename, "owner": owner})
     return project_id
+
+
+def create_requirement_project(note='', owner='system', owner_display_name=''):
+    """报价任务先承接需求；没有图纸就没有source，不伪造空DWG/占位图。"""
+    pid=uuid.uuid4().hex[:12]
+    _meta().put_meta(pid,{'project_id':pid,'source_filename':'','source_path':'','note':note,
+        'owner':owner,'owner_display_name':owner_display_name or owner,'attachments':[],
+        'input_revision':1,'created_at':_now(),'stages':{'requirement_received':_now()}})
+    audit(pid,'create_requirement_project',{'owner':owner})
+    return pid
 
 
 def rename_project(project_id: str, name: str, author: str = "system") -> dict:
@@ -379,19 +389,23 @@ def save_business_case(project_id: str, link: dict, author: str = "system") -> d
     return dict(merged)
 
 
-def list_projects(include_archived: bool = False) -> List[dict]:
+def list_projects(include_archived: bool = False, lightweight: bool = False) -> List[dict]:
     out = []
+    owner_users = {}
     for meta in _meta().list_metas():
         if meta.get("deleted_at") and not include_archived:
             continue
         owner = meta.get("owner") or "system"
-        owner_user = _meta().get_user(owner)
+        if owner not in owner_users:
+            owner_users[owner] = _meta().get_user(owner)
+        owner_user = owner_users[owner]
         # 展示名每次从账户资料解析，用户修改个人显示名后无需回写历史项目。
         meta["owner_display_name"] = (owner_user or {}).get("display_name") or meta.get("owner_display_name") or owner
         pid = meta.get("project_id")
-        ir = _meta().get_doc(pid, "ir") if pid else None
-        meta["has_ir"] = ir is not None
-        meta["device_name"] = (ir or {}).get("device_name")
+        if not lightweight:
+            ir = _meta().get_doc(pid, "ir") if pid else None
+            meta["has_ir"] = ir is not None
+            meta["device_name"] = (ir or {}).get("device_name")
         out.append(meta)
     return out
 
@@ -542,9 +556,29 @@ def load_ir(project_id: str) -> Optional[dict]:
     return _meta().get_doc(project_id, "ir")
 
 
+def save_cad_ir(project_id: str, ir_dict: dict) -> None:
+    """CAD IR（DXF 确定性解析结果，DWG 第 3 批）落自己的文档位。
+
+    与 DesignIR 的 `save_ir()` 是**两条互不相干的链路**：这里不碰 `ir` 文档位、
+    不递增 `ir_revision`、也不触发下游「设计 IR 已更新」的确认失效。
+    """
+    with _document_lock:
+        _meta().put_doc(project_id, "cad_ir", ir_dict)
+        meta = load_meta(project_id) or {}
+        meta["cad_ir_rev"] = int(meta.get("cad_ir_rev") or 0) + 1
+        meta["cad_ir_updated_at"] = _now()
+        _meta().put_meta(project_id, meta)
+
+
+def load_cad_ir(project_id: str) -> Optional[dict]:
+    return _meta().get_doc(project_id, "cad_ir")
+
+
 # 2.1 图纸解析这一步产出的全部东西。「本次任务从头开始」清的就是这一串。
 PARSE_STAGE_DOCS = (
-    "ir", "drawing_analysis", "verification_report", "model_lookup",
+    "ir", "cad_ir", "dwg_dispatch", "packaging_drawing_flow", "packaging_flow_anchor",
+    "packaging_downstream_stale",
+    "drawing_analysis", "verification_report", "model_lookup",
     "component_match", "component_match_unavailable",
     "geometry", "drawings",
     "process", "cost", "process_lookup", "cost_lookup", "ai_results",
@@ -1380,6 +1414,11 @@ def _merge_task_entry(previous: dict, incoming: dict) -> dict:
         if value in (None, "", [], {}):
             continue
         merged[field] = value
+    if (previous or {}).get("status") in {"succeeded", "completed", "partial", "failed", "blocked", "interrupted"}:
+        if (incoming or {}).get("status") in {"queued", "running"}:
+            merged["status"] = previous["status"]
+            if "error" in previous:
+                merged["error"] = previous["error"]
     steps: List[str] = []
     for row in list((previous or {}).get("steps") or []) + list((incoming or {}).get("steps") or []):
         text = str(row)
@@ -1439,6 +1478,7 @@ def append_session_event(project_id: str, event: dict) -> dict:
             # 空值不覆盖：进度提交常常只带增量字段（比如只报状态），不能把已有内容抹掉。
             merged.update({k: v for k, v in incoming.items() if v not in (None, "", [], {})})
             merged["seq"] = previous.get("seq")
+            merged["ts"] = previous.get("ts", incoming.get("ts"))
             if merged.get("task") is not None and previous.get("task") is not None:
                 merged["task"] = _merge_task_entry(previous.get("task"), incoming.get("task"))
             items[index] = merged

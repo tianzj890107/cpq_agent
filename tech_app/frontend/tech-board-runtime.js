@@ -44,6 +44,7 @@
   //   action-state     动作表或某个动作的 visible/enabled/busy/label 变化；
   //   task-progress    长任务开始或有进度推进；
   //   task-completed   长任务成功结束；
+  //   task-blocked    长任务被前置条件阻断（终态，不是失败）；
   //   task-failed      长任务失败（结构化错误同时通过 result 回传）；
   //   selection-changed 看板内部选中的零件 / 视图发生变化；
   //   board-status     本页那行步骤状态（「已打开项目 …」/「就绪」/「本步已确认」…）
@@ -54,6 +55,7 @@
     TASK_PROGRESS: 'task-progress',
     TASK_COMPLETED: 'task-completed',
     TASK_PARTIAL: 'task-partial',
+    TASK_BLOCKED: 'task-blocked',
     TASK_FAILED: 'task-failed',
     SELECTION_CHANGED: 'selection-changed',
     BOARD_STATUS: 'board-status',
@@ -344,21 +346,23 @@
     function publishTaskCard(eventName, extra) {
       if (entry.silent === true) return;
       if ([EVENT.TASK_PROGRESS, EVENT.TASK_COMPLETED, EVENT.TASK_PARTIAL,
-           EVENT.TASK_FAILED].indexOf(eventName) < 0) return;
+           EVENT.TASK_BLOCKED, EVENT.TASK_FAILED].indexOf(eventName) < 0) return;
       publish(eventName, name, extra);
     }
     // 「这一次执行」的唯一标识：同一次执行只出一次回声，两次执行各自再出一次。
     // 父壳据此去重，绝不按项目 / 动作名去重（否则第二次执行就静默了）。
     var runId = nextRequestId('run');
+    var progressTaskId = entry.taskIdPerRun === true ? runId : (context.taskId || '');
     publishTaskCard(EVENT.TASK_PROGRESS, { action: name, phase: 'start',
-      label: entryState(name).label, taskId: context.taskId || '',
-      runId: runId, prompt: resolveActionPrompt(entry, payload) });
+      label: entryState(name).label, taskId: progressTaskId,
+      runId: runId, prompt: resolveActionPrompt(entry, payload),
+      progress: entry.startMessage == null ? '' : String(entry.startMessage) });
     var outcome;
     try {
-      outcome = entry.run(payload || {});
+      outcome = entry.run(payload || {}, { runId: runId, taskId: progressTaskId });
     } catch (error) {
       publishTaskCard(EVENT.TASK_FAILED, { action: name,
-        label: entryState(name).label, taskId: context.taskId || '',
+        label: entryState(name).label, taskId: progressTaskId,
         code: String((error && error.code) || 'action-failed'),
         message: String((error && error.message) || error) });
       return Promise.resolve(failure('action-failed', String((error && error.message) || error)));
@@ -368,7 +372,7 @@
       if (result && typeof result === 'object' && result.ok === false) {
         var reason = (result.error && result.error.message) || ('动作执行失败：' + name);
         publishTaskCard(EVENT.TASK_FAILED, { action: name,
-          label: entryState(name).label, taskId: context.taskId || '',
+          label: entryState(name).label, taskId: progressTaskId,
           // 只转发失败码，不在运行时判定「要不要出卡」：父壳据 code 跳过预期内失败。
           code: String((result.error && result.error.code) || 'action-failed'),
           message: reason });
@@ -381,11 +385,11 @@
       // 由本页在任务结束时自己经 publishTaskCard 上报（silent 条目照旧不出卡）。
       if (entry.deferred === true) return ok(name, result);
       publishTaskCard(EVENT.TASK_COMPLETED, { action: name,
-        label: entryState(name).label, taskId: context.taskId || '' });
+        label: entryState(name).label, taskId: progressTaskId });
       return ok(name, result);
     }, function (error) {
       publishTaskCard(EVENT.TASK_FAILED, { action: name,
-        label: entryState(name).label, taskId: context.taskId || '',
+        label: entryState(name).label, taskId: progressTaskId,
         code: String((error && error.code) || 'action-failed'),
         message: String((error && error.message) || error) });
       return failure('action-failed', String((error && error.message) || error));

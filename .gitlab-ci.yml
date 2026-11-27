@@ -8,12 +8,57 @@ workflow:
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
     - when: never
 
+# --------------------------------------------------------------------------- #
+# 依赖安装（干净 python:3.10-slim 镜像里必须显式装 requirements.txt）
+#
+# 为什么必须装：production_unit / production_http / recorded_provider 会真的 import
+# 生产模块（backend.main → fastapi / pydantic / sqlalchemy / openai / tzdata …）。
+# 不装依赖时这些案例会被判 skipped，门禁就会「零执行却绿色」。所以：
+#   · 统一用本模板装 requirements.txt（版本与 Dockerfile 同源）；
+#   · 门禁一律用 `--strict`：缺依赖 / 有静默 skip / 空跑都判失败，且**不加 allow_failure**。
+# 镜像源沿用 Dockerfile 里已验证可用的阿里云配置（docker_build 在同一 CI 里跑）。
+# --------------------------------------------------------------------------- #
+.pip_base:
+  variables:
+    PIP_INDEX_URL: "https://mirrors.aliyun.com/pypi/simple/"
+    PIP_TRUSTED_HOST: "mirrors.aliyun.com"
+    PIP_DEFAULT_TIMEOUT: "120"
+    PIP_RETRIES: "5"
+    PIP_NO_CACHE_DIR: "1"
+    PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  before_script:
+    - python -m pip install --upgrade pip
+    - python -m pip install -r requirements.txt
+
 python_contract:
   stage: test
   image: python:3.10-slim
+  extends: .pip_base
   script:
     - python -m unittest discover -s tests -p 'test_*.py'
-    - python -m py_compile cpq_suite_server.py cpq_auth.py cpq_wf.py cpq_tech_bridge.py
+    - python scripts/ci_checks.py --compile-all --whitespace --base "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+# --------------------------------------------------------------------------- #
+# 真实样本 DWG 端到端冒烟（DWG 支持第 6 批 Spec §5 契约 E）
+#
+# 与 python_contract 分开：这里会真的调用 CAD 转换器转两份客户样本（酒盒.dwg /
+# 圆盘盒.dwg），耗时、依赖真实环境与仓外样本，因此**必须人工触发**、不许
+# allow_failure，也绝不进 python_contract（那边只跑 L1–L3，缺前置条件时 L4 自行 skip）。
+# 样本不入库：跑之前把那两份 DWG 放到运行器上的 `裕同包装项目-待开发/`，或设
+# DWG_ACCEPTANCE_SAMPLES_DIR 指向它们。
+# --------------------------------------------------------------------------- #
+dwg_real_samples:
+  stage: test
+  image: python:3.10-slim
+  extends: .pip_base
+  when: manual
+  allow_failure: false
+  variables:
+    CPQ_DWG_REAL_SAMPLES: "1"
+  script:
+    - python tech_app/tools/dwg_sample_e2e.py --sample "裕同包装项目-待开发/酒盒.dwg" --out /tmp/dwg-l4/wine --json
+    - python tech_app/tools/dwg_sample_e2e.py --sample "裕同包装项目-待开发/圆盘盒.dwg" --out /tmp/dwg-l4/round --json
+    - python tech_app/tools/dwg_acceptance_report.py --verify --json
+
 
 docker_build:
   stage: build
@@ -27,3 +72,69 @@ docker_build:
   needs: ["python_contract"]
   script:
     - docker build -f Dockerfile -t "cpq-agent:ci-${CI_COMMIT_SHORT_SHA}" .
+
+# --------------------------------------------------------------------------- #
+# CPQ 回归测试集门禁（scripts/cpq_eval）
+#
+# 四类门禁互相独立、都**不访问** PDT / 生产 / 真实模型 / 线上服务：
+#   · cpq_eval_fast               —— simulation + production_unit，纯离线；
+#   · cpq_eval_production_http    —— 真实 FastAPI TestClient + 真鉴权依赖，进程内；
+#   · cpq_eval_recorded_provider  —— 回放固定 provider fixture，进真实工具分发边界；
+#   · cpq_eval_postgres           —— 隔离 PostgreSQL service 上真跑 integration 案例
+#                                    与 mutation sentinel。
+# 四个 job 都用 `--strict`：缺依赖 / 全 skip / 空跑 / mutation survived 一律非零。
+# --------------------------------------------------------------------------- #
+.cpq_eval_base:
+  stage: test
+  image: python:3.10-slim
+  extends: .pip_base
+
+cpq_eval_fast:
+  extends: .cpq_eval_base
+  script:
+    - python -m scripts.cpq_eval.ci_gates --gate fast --strict
+
+cpq_eval_production_http:
+  extends: .cpq_eval_base
+  script:
+    - python -m scripts.cpq_eval.ci_gates --gate production_http --strict
+
+cpq_eval_recorded_provider:
+  extends: .cpq_eval_base
+  script:
+    - python -m scripts.cpq_eval.ci_gates --gate recorded_provider --strict
+
+cpq_eval_postgres:
+  extends: .cpq_eval_base
+  services:
+    - name: postgres:16-alpine
+      alias: cpq-eval-pg
+  variables:
+    POSTGRES_USER: cpq_eval
+    POSTGRES_PASSWORD: cpq_eval_ci_only
+    POSTGRES_DB: postgres
+    CPQ_EVAL_INTEGRATION: "1"
+    CPQ_EVAL_PG_CI: "1"
+    CPQ_EVAL_PG_HOST: cpq-eval-pg
+    CPQ_EVAL_PG_PORT: "5432"
+    CPQ_EVAL_PG_USER: cpq_eval
+    CPQ_EVAL_PG_PASSWORD: cpq_eval_ci_only
+    CPQ_EVAL_PG_MAINTENANCE_DB: postgres
+  script:
+    - |
+      python - <<'PY'
+      import time
+      import psycopg
+      for _ in range(60):
+          try:
+              psycopg.connect(host="cpq-eval-pg", user="cpq_eval",
+                              password="cpq_eval_ci_only", dbname="postgres",
+                              connect_timeout=3).close()
+              break
+          except Exception:
+              time.sleep(2)
+      else:
+          raise SystemExit("隔离 PostgreSQL service 未就绪")
+      print("隔离 PostgreSQL service 就绪")
+      PY
+    - python -m scripts.cpq_eval.ci_gates --gate postgres_integration --strict

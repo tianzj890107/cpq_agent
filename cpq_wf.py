@@ -17,6 +17,7 @@
 """
 from __future__ import annotations
 
+import cpq_industries
 import json
 import uuid
 from datetime import datetime, timezone
@@ -42,6 +43,10 @@ QUOTE_STEPS = [
 ASSISTANT = "quote"
 LAST_STEP = len(QUOTE_STEPS)
 
+#: 报价方案那一步（第 5 步）：确认时把当次报价落成一版
+#: （Spec `packaging-quote-version-persistence.md` §2.1 / §3.1）。
+QUOTE_VERSION_STEP = 5
+
 TARGET_TYPES = ("role", "user", "public")
 
 # 任务类型。第 1 步匹配不到合适标品（cpq_match 最高分低于 70）时，销售经理不是把
@@ -49,10 +54,10 @@ TARGET_TYPES = ("role", "user", "public")
 # 报价卡片留在原步骤等新产品出来，所以它不能走 handoff 那套推进步骤的逻辑。
 TASK_KIND_HANDOFF = "handoff"
 TASK_KIND_TECH_NEW = "tech_new_product"
-# 技术工艺 2.2 做完工艺与参数之后，成本不归工艺经理算 —— 交给财务经理去 2.3 测算。
+# 技术工艺 2.2 做完工艺与参数之后，成本不归工艺经理算 —— 交给报价人员去 2.3 测算。
 # 和「新增工艺」一样是支线：报价卡片留在原处等成本，不推进步骤。
 TASK_KIND_TECH_COST = "tech_cost"
-# 财务测完把结果退回工艺经理复核（工艺有问题要他改工序/用量，不是财务改）。
+# 报价人员测完把结果退回工艺经理复核（工艺有问题要他改工序/用量，不是报价人员改）。
 TASK_KIND_TECH_COST_RETURN = "tech_cost_return"
 TASK_KINDS = (TASK_KIND_HANDOFF, TASK_KIND_TECH_NEW,
               TASK_KIND_TECH_COST, TASK_KIND_TECH_COST_RETURN)
@@ -81,6 +86,7 @@ TASK_STATUS_LABELS = {
     "claimed": "进行中",
     "completed": "已完成",
     "cancelled": "已撤回",
+    "archived": "已归档",
 }
 
 # 卡片总状态（awaiting_handoff = 本步已完成、下一步归别人，正等着推送任务流）
@@ -118,6 +124,7 @@ def _ddl_pg(schema: str) -> list:
                 title            varchar(255),
                 customer         varchar(128),
                 project_name     varchar(128),
+                industry         varchar(32),
                 current_step     int         NOT NULL DEFAULT 1,
                 overall_status   varchar(24) NOT NULL DEFAULT 'draft',
                 creator_user_id  bigint
@@ -220,7 +227,7 @@ def _ddl_pg(schema: str) -> list:
                 handoff_kind            varchar(32)  NOT NULL,
                 source_project_id       varchar(64),
                 source_task_id          bigint,
-                source_result_version   varchar(64),
+                source_result_version   text,
                 target_quote_session_id varchar(32),
                 target_card_id          bigint,
                 target_task_id          bigint,
@@ -232,9 +239,59 @@ def _ddl_pg(schema: str) -> list:
                 created_by_user_id      bigint,
                 created_at              timestamptz NOT NULL DEFAULT now()
             )""",
+        # 成本版本含完整 fingerprint，旧 varchar(64) 会阻断真实回传。
+        # TEXT 扩容不截断旧数据；重复初始化仍安全，幂等键/事务不变。
+        f"ALTER TABLE {schema}.cpq_wf_handoff"
+        f" ALTER COLUMN source_result_version TYPE text",
+        # 报价版本（包装第 8 批，Spec §3.2）：包装定价的每一次落版本一行。
+        # **只增不改**：只有 INSERT 与 SELECT，没有 UPDATE 路径，所以表内没有 updated_at ——
+        # 「原报价成本 vs 新成本」两版必须同时存在（cpq_wf_card_step.data_snapshot 是
+        # 同名覆盖的合并快照，重算会盖掉上一版）。
+        # UNIQUE (quote_session_id, quote_fingerprint) 是"同一次定价重复点击不新建版本"
+        # 的裁判；换了成本 → quote_fingerprint 变了 → 新版本 + previous_version_no /
+        # previous_cost_total。三个原行业不写这张表，行为逐字不变。
+        f"""CREATE TABLE IF NOT EXISTS {schema}.cpq_wf_quote_version (
+                quote_version_id     bigint       PRIMARY KEY,
+                business_case_id     varchar(64)  NOT NULL DEFAULT '',
+                quote_session_id     varchar(64)  NOT NULL DEFAULT '',
+                card_id              bigint,
+                requirement_no       varchar(64)  NOT NULL DEFAULT '',
+                scenario_code        varchar(64)  NOT NULL DEFAULT 'default',
+                industry             varchar(32)  NOT NULL DEFAULT 'packaging',
+                engine_version       varchar(32)  NOT NULL,
+                pricing_profile      varchar(32)  NOT NULL,
+                version_no           int          NOT NULL DEFAULT 1,
+                quote_fingerprint    varchar(64)  NOT NULL,
+                pricing_mode         varchar(16)  NOT NULL DEFAULT 'gross_margin',
+                cost_total           numeric(18,6) NOT NULL DEFAULT 0,
+                previous_cost_total  numeric(18,6),
+                previous_version_no  int,
+                quote_quantity       numeric(18,3),
+                gross_margin_rate    numeric(9,6),
+                markup_rate          numeric(9,6),
+                tax_rate             numeric(9,6),
+                untaxed_unit_price   numeric(18,6) NOT NULL DEFAULT 0,
+                untaxed_total        numeric(18,6) NOT NULL DEFAULT 0,
+                addon_total          numeric(18,6) NOT NULL DEFAULT 0,
+                discount_amount      numeric(18,6) NOT NULL DEFAULT 0,
+                tax_amount           numeric(18,6) NOT NULL DEFAULT 0,
+                taxed_total          numeric(18,6) NOT NULL DEFAULT 0,
+                addons_json          text,
+                discount_json        text,
+                document_md          text,
+                inputs_json          text,
+                source_tech_project_id varchar(64) NOT NULL DEFAULT '',
+                source_handoff_id    varchar(64) NOT NULL DEFAULT '',
+                created_by_user_id   bigint,
+                created_at           timestamp,
+                UNIQUE (quote_session_id, quote_fingerprint)
+            )""",
         # 业务实例号（批次 6）：跨系统、跨重建认回报价卡片的唯一线索。老库靠
         # ADD COLUMN IF NOT EXISTS 补齐；索引要排在下面的 CREATE INDEX 之前（列先存在）。
         f"ALTER TABLE {schema}.cpq_wf_card ADD COLUMN IF NOT EXISTS business_case_id varchar(64)",
+        # 行业（包装第 1 批）：报价卡片也要知道自己属于哪个行业，转技术工艺时不丢。
+        # 老库靠 ADD COLUMN IF NOT EXISTS 补齐；老卡片该列为 NULL，读回空串，不猜不回填。
+        f"ALTER TABLE {schema}.cpq_wf_card ADD COLUMN IF NOT EXISTS industry varchar(32)",
         f"ALTER TABLE {schema}.cpq_wf_handoff ADD COLUMN IF NOT EXISTS"
         f" business_case_id varchar(64)",
         f"CREATE INDEX IF NOT EXISTS idx_wf_card_case"
@@ -249,6 +306,10 @@ def _ddl_pg(schema: str) -> list:
         f"CREATE INDEX IF NOT EXISTS idx_wf_task_status ON {schema}.cpq_wf_task(status)",
         f"CREATE INDEX IF NOT EXISTS idx_wf_cardstep_card ON {schema}.cpq_wf_card_step(card_id)",
         f"CREATE INDEX IF NOT EXISTS idx_wf_msg_user ON {schema}.cpq_wf_message(user_id, is_read)",
+        f"CREATE INDEX IF NOT EXISTS idx_wf_quote_version_session"
+        f" ON {schema}.cpq_wf_quote_version(quote_session_id, version_no)",
+        f"CREATE INDEX IF NOT EXISTS idx_wf_quote_version_case"
+        f" ON {schema}.cpq_wf_quote_version(business_case_id, version_no)",
     ]
 
 def init() -> str:
@@ -272,7 +333,8 @@ def init() -> str:
                     conn, "INSERT INTO cpq_wf_step_perm (id, assistant_type, step_no, step_name, role_code)"
                           " VALUES (%s,%s,%s,%s,%s)",
                     (_new_id(conn), ASSISTANT, no, name, role))
-        return f"报价工作流表已就绪（{len(QUOTE_STEPS)} 步角色种子）"
+        return (f"报价工作流表已就绪（{len(QUOTE_STEPS)} 步角色种子；"
+                "含回传记录 cpq_wf_handoff 与报价版本 cpq_wf_quote_version）")
     finally:
         conn.close()
 
@@ -426,7 +488,9 @@ def _int_or_none(v):
 UNCLOSED_TASK_STATUSES = ("cancelled", "expired")
 
 
-def close_source_task(conn, task_id, user: dict, *, comment: str = "") -> dict:
+def close_source_task(conn, task_id, user: dict, *, comment: str = "",
+                      allow_packaging_delegate: bool = False,
+                      expected_card_id=None) -> dict:
     """在**当前事务**里关闭来源的 claimed 待办，并把结果如实回报。
 
     返回 ``{task_id, status, closed, already, skipped}``：
@@ -441,19 +505,25 @@ def close_source_task(conn, task_id, user: dict, *, comment: str = "") -> dict:
         return {"task_id": "", "status": "", "closed": False, "already": False,
                 "skipped": "missing_task_id"}
     cur = cpq_auth._exec(
-        conn, "SELECT card_id, status, claimed_by_user_id FROM cpq_wf_task WHERE task_id = %s",
+        conn, "SELECT card_id, status, claimed_by_user_id, task_kind FROM cpq_wf_task WHERE task_id = %s",
         (tid,))
     row = cur.fetchone()
     if not row:
         return {"task_id": str(tid), "status": "", "closed": False, "already": False,
                 "skipped": "not_found"}
     cid, status, claimed_by = int(row[0]), str(row[1] or ""), row[2]
+    task_kind = str(row[3] or "") if len(row) > 3 else ""
     uid = int(user["user_id"]) if user else None
     is_admin = bool(user) and str(user.get("role_code") or "") in ADMIN_ROLES
     if status == "completed":
         return {"task_id": str(tid), "status": status, "closed": False, "already": True,
                 "skipped": ""}
-    if status == "claimed" and not is_admin and (claimed_by is None or int(claimed_by) != uid):
+    delegated_packaging_cost = (allow_packaging_delegate and status == "claimed"
+                                and str(user.get("role_code") or "") == "finance_mgr"
+                                and task_kind == TASK_KIND_TECH_NEW
+                                and _int_or_none(expected_card_id) == cid)
+    if status == "claimed" and not is_admin and not delegated_packaging_cost \
+            and (claimed_by is None or int(claimed_by) != uid):
         holder = "其他同事"
         cur = cpq_auth._exec(
             conn, "SELECT display_name FROM cpq_wf_user WHERE user_id = %s", (claimed_by,))
@@ -469,7 +539,9 @@ def close_source_task(conn, task_id, user: dict, *, comment: str = "") -> dict:
         conn, "UPDATE cpq_wf_task SET status = 'completed', completed_at = %s"
               " WHERE task_id = %s AND status IN ('open', 'claimed')", (_ts(_now()), tid))
     _log(conn, cid, tid, uid, "complete", None, None,
-         comment or "技术工艺回传报价：来源待办已随本次交接完成")
+         (comment or "技术工艺回传报价：来源待办已随本次交接完成")
+         + ("（包装成本由报价人员代完成来源工艺待办，原领取人保留审计）"
+            if delegated_packaging_cost and claimed_by != uid else ""))
     return {"task_id": str(tid), "status": "completed", "closed": True, "already": False,
             "skipped": ""}
 
@@ -503,12 +575,45 @@ def can_do_step(user: dict, step_no: int) -> bool:
     return bool(user) and user.get("role_code") == role_of_step(step_no)
 
 
+def next_pending_step(done_steps, last_step: int = LAST_STEP):
+    """第一个**还没做完**的步；全做完给 ``None``（纯函数，不碰库）。
+
+    Spec `quote-card-step-order-and-replay.md` §2.1：进度条指的是"下一步该做哪一步"，
+    不是"刚做完的那一步 + 1" —— 补做 / 乱序 / 重放都按这条算，卡片状态才不会倒回去。
+    """
+    done = set()
+    for value in (done_steps or ()):
+        try:
+            done.add(int(value))
+        except (TypeError, ValueError):
+            continue
+    for step_no in range(1, int(last_step or 0) + 1):
+        if step_no not in done:
+            return step_no
+    return None
+
+
+def _done_step_numbers(conn, card_id: int) -> set:
+    """这张卡片上已经 ``done`` 的步号（只读；§2.1 判据的唯一来源）。"""
+    cur = cpq_auth._exec(
+        conn, "SELECT step_no, status FROM cpq_wf_card_step WHERE card_id = %s",
+        (int(card_id),))
+    done = set()
+    for row in (cur.fetchall() or []):
+        if str(row[1] or "").strip().lower() == "done":
+            try:
+                done.add(int(row[0]))
+            except (TypeError, ValueError):
+                continue
+    return done
+
+
 # ---------------------------------------------------------------------------
 # 卡片
 # ---------------------------------------------------------------------------
 _CARD_COLS = ("card_id", "session_id", "assistant_type", "title", "customer", "project_name",
               "current_step", "overall_status", "creator_user_id", "current_owner",
-              "created_at", "updated_at", "business_case_id")
+              "created_at", "updated_at", "business_case_id", "industry")
 
 
 def _card_row(row) -> dict:
@@ -519,6 +624,8 @@ def _card_row(row) -> dict:
         d[k] = _uid(d[k])
     for k in ("created_at", "updated_at"):
         d[k] = _iso(d[k])
+    # 老卡片没有行业 → 空串（调用方按默认行业处理），不猜、不回填。
+    d["industry"] = str(d.get("industry") or "")
     return d
 
 
@@ -539,12 +646,14 @@ def get_card(session_id: str) -> dict:
 
 def sync_card(session_id: str, user: dict, title: str = "", customer: str = "",
               project_name: str = "", current_step: int = None, conn=None,
-              business_case_id: str = "") -> dict:
+              business_case_id: str = "", industry: str = "") -> dict:
     """新建或更新卡片（报价会话每次保存/推进时由前端调用）。
     创建人 = 首次同步的登录用户；current_owner 首次同步时也归他。
 
     conn：给了就并进调用方的事务（回传命令新建报价会话时用），不自己 commit / close。
-    business_case_id：业务实例号（批次 6）。留空时建卡自动生成；同一会话再次同步不换号。"""
+    business_case_id：业务实例号（批次 6）。留空时建卡自动生成；同一会话再次同步不换号。
+    industry：行业键（包装第 1 批）。非空才写入，未知值落默认行业；留空时新卡片写 NULL、
+    老卡片保持原值（读回空串表示「没有行业」），不猜也不回填。"""
     session_id = (session_id or "").strip()
     if not session_id:
         raise WfError("缺少会话 ID")
@@ -554,17 +663,23 @@ def sync_card(session_id: str, user: dict, title: str = "", customer: str = "",
         conn = cpq_auth._connect()
     try:
         card = _fetch_card(conn, session_id)
+        if card and card.get('overall_status') == 'archived':
+            return card  # 旧标签页同步不得把已归档项目重新变成进行中。
         now = _now()
+        # 只有显式传了行业才归一化写入；留空表示「这次没有行业信息」，不拿默认值覆盖。
+        wanted_industry = (cpq_industries.normalize(industry)
+                           if str(industry or "").strip() else "")
         if not card:
             cid = _new_id(conn)
             case_id = str(business_case_id or "").strip() or new_business_case_id()
             cpq_auth._exec(
                 conn, "INSERT INTO cpq_wf_card (card_id, session_id, assistant_type, title,"
                       " customer, project_name, current_step, overall_status, creator_user_id,"
-                      " current_owner, created_at, updated_at, business_case_id)"
-                      " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                      " current_owner, created_at, updated_at, business_case_id, industry)"
+                      " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                 (cid, session_id, ASSISTANT, title or None, customer or None, project_name or None,
-                 int(current_step or 1), "draft", uid, uid, _ts(now), _ts(now), case_id))
+                 int(current_step or 1), "draft", uid, uid, _ts(now), _ts(now), case_id,
+                 wanted_industry or None))
             _log(conn, cid, None, uid, "create", None, int(current_step or 1), "创建报价卡片")
             _ensure_steps(conn, cid)
             _commit(conn)
@@ -581,6 +696,10 @@ def sync_card(session_id: str, user: dict, title: str = "", customer: str = "",
         if wanted_case and not str(card.get("business_case_id") or "").strip():
             sets.append("business_case_id = %s")
             args.append(wanted_case)
+        # 行业同样是「非空才更新」：不传就保持原值，传了就覆盖成归一化后的值。
+        if wanted_industry:
+            sets.append("industry = %s")
+            args.append(wanted_industry)
         step = int(current_step or 0)
         if step and step > int(card["current_step"] or 1):
             sets.append("current_step = %s")
@@ -700,6 +819,62 @@ def step_snapshot(session_id: str, step_no: int, conn=None):
         return None
 
 
+#: 快照里可能带着报价的两个键（Spec `packaging-quote-version-persistence.md` §3.1 第 1 条）。
+QUOTE_SNAPSHOT_KEYS = ("packaging_quote", "packaging_package")
+
+
+def _quote_like(row) -> dict:
+    """这份东西像不像一份**报价**：既是字典，又同时带得出成本总额与报价数量。
+
+    §3.1 只认"键在不在"，但一份**没定价过**的整包（只有 `cost.total_cost`）落进版本表
+    会写出一条 `cost_total=0` 的假报价 —— 宁可这一版不落（第 5 步照旧完成），
+    也不往只增不改的版本表里塞垃圾。真落版本的那一份由报价页在确认第 5 步时随快照带回。
+    """
+    if not isinstance(row, dict) or not row:
+        return {}
+    if "cost_total" not in row or "quote_quantity" not in row:
+        return {}
+    return dict(row)
+
+
+def _packaging_quote_of(snapshot) -> dict:
+    """第 5 步快照 → 待落版本的报价；取不到给 `{}`（非包装卡片、或没定价过就不落版本）。"""
+    snap = _snapshot_dict(snapshot)
+    if not snap:
+        return {}
+    for key in QUOTE_SNAPSHOT_KEYS:
+        quote = _quote_like(snap.get(key))
+        if quote:
+            return quote
+    # 或者：`s5_*` 分区的数据里同时有 cost_total 与 quote_quantity（§3.1 第 2 条）。
+    for name, value in snap.items():
+        if not str(name).startswith("s5_") or not isinstance(value, dict):
+            continue
+        for candidate in (value.get("数据"), value.get("data"), value):
+            quote = _quote_like(candidate)
+            if quote:
+                return quote
+    return {}
+
+
+def quote_version_state(session_id: str) -> dict:
+    """卡片第 5 步的历史报价版本（**只读**；Spec §2.2 / §3.4）。
+
+    版本相关查询一律复用 `cpq_packaging_quote.versions()` / `latest()`，本模块不新写 SQL。
+    函数级导入是为了避开 `cpq_packaging_quote` ↔ `cpq_wf` 的模块级循环。
+    """
+    sid = str(session_id or "").strip()
+    if not sid:
+        return {"versions": [], "latest": {}}
+    from cpq_packaging_quote import latest, versions      # noqa: PLC0415 - 见 docstring
+    conn = cpq_auth._connect()
+    try:
+        return {"versions": versions(conn, quote_session_id=sid),
+                "latest": latest(conn, quote_session_id=sid)}
+    finally:
+        conn.close()
+
+
 def complete_step(session_id: str, step_no: int, user: dict, snapshot: str = "",
                   on_behalf_of: str = "", conn=None) -> dict:
     """把某一步标记为完成（角色不符会被拒绝）。
@@ -711,7 +886,7 @@ def complete_step(session_id: str, step_no: int, user: dict, snapshot: str = "",
     在同一事务里完成。
 
     on_behalf_of：**代技术侧完成**。第 2 步「工艺确认」归工艺经理，但成本测算拆给
-    财务之后，这一步的收尾动作（技术工艺 2.3「发送至报价」）是财务经理点的 ——
+    报价人员之后，这一步的收尾动作（技术工艺 2.3「发送至报价」）是报价人员点的 ——
     他做完成本才轮到报价定价。他不是在报价界面上冒名点"完成第 2 步"，而是走
     cpq_tech_bridge 那条集成通道，那里已经按自己的规则鉴过权（finance_mgr /
     process_mgr）。所以这里只认一件事：代办的角色必须**正是这一步的归属角色**，
@@ -738,30 +913,71 @@ def complete_step(session_id: str, step_no: int, user: dict, snapshot: str = "",
             raise WfError("卡片不存在，请先保存报价会话")
         cid = int(card["card_id"])
         now = _now()
-        # data_snapshot 按 DA 是 jsonb：前端传的是 JSON.stringify 的结果，显式 ::jsonb 转换；
-        # 空串或不是合法 JSON 时存 NULL，不能让一次快照把整步确认搞失败。
-        snap = (snapshot or "").strip()[:200000]
-        if snap:
-            try:
-                json.loads(snap)
-            except ValueError:
-                snap = None
-        else:
-            snap = None
+        # data_snapshot 按 DA 是 jsonb：前端传的是 JSON.stringify 的结果。
+        # 写快照必须**合并**，不是整份替换（Spec `quote-card-step-snapshot-merge-on-complete.md` §2.1）：
+        # 负载里出现的键覆盖，负载里没出现的键保留原值。挂在这一步上的技术侧包装投影
+        # （`s2_packaging` / `s2_packaging_cost` / `packaging_package`）是回传通道写进来的，
+        # 用户再点一次「完成本步」若整份覆盖，第 2 步的包装分区与第 5 步要落的报价版本会一起消失。
+        # 合并直接复用回传通道那条既有语义 `merge_step_snapshot()`（§2.1：不许写第二份合并逻辑）；
+        # 它只认「对象」负载，空串 / `"{}"` / 非法 JSON 一律**不碰** data_snapshot（§2.2）。
+        payload = parse_step_snapshot(snapshot)
+        if 3 <= step_no <= 6:
+            # 步骤完成 API 是最终写闸，不能只依赖浏览器先问过的 step-gate。
+            # 包装身份取技术工艺回传写入的第 2 步快照，不信本次 POST 自称的包。
+            source = step_snapshot(session_id, 2, conn=conn) or {}
+            package = source.get("packaging_package") if isinstance(source, dict) else None
+            if isinstance(package, dict) and package.get("industry") == "packaging":
+                from cpq_quote_gate import quote_step_completion_gate
+                guard_data = dict(payload)
+                guard_data["packaging_package"] = package
+                if step_no == 6 and not isinstance(guard_data.get("packaging_quote"), dict):
+                    previous = step_snapshot(session_id, 5, conn=conn) or {}
+                    guard_data["packaging_quote"] = previous.get("packaging_quote")
+                verdict = quote_step_completion_gate(step_no, guard_data)
+                if not verdict["ok"]:
+                    raise WfError(verdict["message"])
+        if payload:
+            merge_step_snapshot(session_id, step_no, payload, conn=conn)
         cpq_auth._exec(
             conn, "UPDATE cpq_wf_card_step SET status = 'done', owner_user_id = %s,"
-                  " data_snapshot = %s::jsonb, completed_at = %s,"
+                  " completed_at = %s,"
                   " started_at = COALESCE(started_at, %s) WHERE card_id = %s AND step_no = %s",
-            (int(user["user_id"]), snap, _ts(now), _ts(now), cid, step_no))
-        # 下一步归属哪个角色 -> 决定卡片新状态：本人还能继续=in_progress；换人做=awaiting_handoff（待转交）
-        done_all = step_no >= LAST_STEP
-        nxt = min(step_no + 1, LAST_STEP)
+            (int(user["user_id"]), _ts(now), _ts(now), cid, step_no))
+        # 第 5 步「报价方案」确认 = 把当次报价落成一版（只增不改；Spec §2.1）。
+        # 快照里带得出报价才落：非包装卡片 / 第 1–4 步 / 没定价过的一律不落。
+        # 落版本失败**不许**把整步确认拖死（§3.3）：只捕业务拒绝 PricingError，留痕写明原因。
+        quote_version = None
+        if step_no == QUOTE_VERSION_STEP:
+            # 落版本只看**本次提交**的负载，不看合并后的整份快照：
+            # 否则一次空重放会把早先留下的报价再落一版（Spec §2.1 第 5 步口径）。
+            quote = _packaging_quote_of(payload)
+            if quote:
+                # 版本按**这张卡片**的会话号归档（页面就是用它回来读历史），
+                # 业务实例号优先取快照里的，取不到用卡片上那一个。
+                quote["quote_session_id"] = session_id
+                if not str(quote.get("business_case_id") or "").strip():
+                    quote["business_case_id"] = str(card.get("business_case_id") or "")
+                try:
+                    from cpq_packaging_quote import PricingError, save_version
+                    quote_version = save_version(conn, quote, user=user)
+                except PricingError as exc:
+                    quote_version = None
+                    _log(conn, cid, None, int(user["user_id"]), "quote_version_skipped",
+                         step_no, step_no,
+                         f"第 {step_no} 步报价未落版本：{exc}")
+        # 下一步归属哪个角色 -> 决定卡片新状态：本人还能继续=in_progress；换人做=awaiting_handoff（待转交）。
+        # `current_step` 取**第一个还没做完的步**，不是"本步 + 1"（Spec
+        # `quote-card-step-order-and-replay.md` §2.1）：补做靠前的步、乱序完成、重放已 done 的步，
+        # 都不许把用户看到的进度条倒回去（34 实测：六步全做完的卡片补做第 2 步后退回"待转交 3"）。
+        nxt = next_pending_step(_done_step_numbers(conn, cid), LAST_STEP)
+        done_all = nxt is None
+        card_step = LAST_STEP if done_all else nxt
         next_role = "" if done_all else role_of_step(nxt)
         need_handoff = bool(next_role) and next_role != user.get("role_code")
         status = "completed" if done_all else ("awaiting_handoff" if need_handoff else "in_progress")
         cpq_auth._exec(
             conn, "UPDATE cpq_wf_card SET current_step = %s, overall_status = %s, updated_at = %s"
-                  " WHERE card_id = %s", (nxt, status, _ts(now), cid))
+                  " WHERE card_id = %s", (card_step, status, _ts(now), cid))
         # 我因某个任务接手这张卡片、现在把那一步做完了 -> 该任务随之结束，不再滞留在「我的任务」里
         cpq_auth._exec(
             conn, "UPDATE cpq_wf_task SET status = 'completed', completed_at = %s"
@@ -769,7 +985,7 @@ def complete_step(session_id: str, step_no: int, user: dict, snapshot: str = "",
             (_ts(now), cid, int(user["user_id"])))
         # 代办要写进留痕：卡片上这一步显示"已完成"，但完成的人不是它的归属角色，
         # 事后追溯必须看得出是谁、以什么名义做的。
-        _log(conn, cid, None, int(user["user_id"]), "step_done", step_no, nxt,
+        _log(conn, cid, None, int(user["user_id"]), "step_done", step_no, card_step,
              f"{user.get('display_name')} 完成第 {step_no} 步"
              + (f"（{user.get('role_name')} 代「{ROLES.get(stand_in, stand_in)}」，"
                 f"技术工艺 2.3 成本测算后回传）" if stand_in_used else ""))
@@ -799,6 +1015,8 @@ def complete_step(session_id: str, step_no: int, user: dict, snapshot: str = "",
             "next_role_code": next_role,
             "next_role_name": ROLES.get(next_role, next_role),
         }
+        if quote_version:
+            result["quote_version"] = quote_version
     finally:
         if own:
             conn.close()
@@ -854,6 +1072,32 @@ def _snapshot_dict(v) -> dict:
     return {}
 
 
+# 实测包装交接包约 269 KB。旧版截到 200 KB 会损坏 JSON，却仍推进步骤。
+MAX_STEP_SNAPSHOT_BYTES = 5_000_000
+
+
+def parse_step_snapshot(snapshot: str) -> dict:
+    """解析快照；非法对象保持旧值，超限则拒绝完成步骤。"""
+    raw = (snapshot or "").strip()
+    if not raw:
+        return {}
+    if len(raw.encode("utf-8")) > MAX_STEP_SNAPSHOT_BYTES:
+        raise WfError("步骤快照超过 5 MB，未完成本步；请缩减内容或联系管理员")
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def serialize_step_snapshot(snapshot: dict) -> str:
+    """合并路径同样执行大小门禁；完整 JSON 或明确失败，不做截断。"""
+    raw = json.dumps(snapshot, ensure_ascii=False)
+    if len(raw.encode("utf-8")) > MAX_STEP_SNAPSHOT_BYTES:
+        raise WfError("步骤快照超过 5 MB，未保存本次内容；请缩减内容或联系管理员")
+    return raw
+
+
 def merge_step_snapshot(session_id: str, step_no: int, snapshot: dict, conn=None) -> dict:
     """把新的技术结果**合并**进某一步已有的 data_snapshot，不改任何步骤状态。
 
@@ -877,10 +1121,11 @@ def merge_step_snapshot(session_id: str, step_no: int, snapshot: dict, conn=None
         merged = _snapshot_dict(row[0]) if row else {}
         for key, value in (snapshot or {}).items():
             merged[key] = value
+        payload = serialize_step_snapshot(merged)
         cpq_auth._exec(
             conn, "UPDATE cpq_wf_card_step SET data_snapshot = %s::jsonb"
                   " WHERE card_id = %s AND step_no = %s",
-            (json.dumps(merged, ensure_ascii=False), cid, int(step_no)))
+            (payload, cid, int(step_no)))
         _commit(conn)
         return merged
     finally:
@@ -893,7 +1138,7 @@ def complete_claimed_task(task_id, user: dict, *, card_session_id: str = "",
     """把当前用户已领取的任务置为 completed（幂等）。
 
     技术工艺完成正式去向（提交工艺经理确认 / 回传销售经理继续报价）后调用：原 claimed
-    的财务待办必须随之关闭，否则它会一直挂在领取人的「我的任务」里。
+    的报价人员待办必须随之关闭，否则它会一直挂在领取人的「我的任务」里。
 
     校验四件事：任务存在、当前用户是领取人（或有管理角色）、任务确实属于该卡片、
     状态只能是 claimed（已经是 completed 时直接返回 already，不重复写审计）。
@@ -1550,9 +1795,9 @@ def my_cards(user: dict) -> list:
         cur = cpq_auth._exec(
             conn,
             f"SELECT {', '.join('c.' + c for c in _CARD_COLS)} FROM cpq_wf_card c"
-            " WHERE c.creator_user_id = %s OR c.current_owner = %s"
+            " WHERE c.overall_status <> 'archived' AND (c.creator_user_id = %s OR c.current_owner = %s"
             "    OR EXISTS (SELECT 1 FROM cpq_wf_task t WHERE t.card_id = c.card_id"
-            "               AND t.claimed_by_user_id = %s)"
+            "               AND t.claimed_by_user_id = %s))"
             " ORDER BY c.updated_at DESC", (uid, uid, uid))
         cards = [_card_row(r) for r in cur.fetchall()]
         for c in cards:
@@ -1593,7 +1838,7 @@ def card_detail(session_id: str, user: dict) -> dict:
         "current_step_name": (cur_row or {}).get("step_name", ""),
         "need_role_code": need_role,
         "need_role_name": ROLES.get(need_role, need_role),
-        "can_edit": can_do_step(user, cur_step) if user else False,
+        "can_edit": can_do_step(user, cur_step) if user and card['overall_status'] != 'archived' else False,
         "pending_task": pending[0] if pending else None,
         # 本步已完成但还没交出去：前端要挡住流程、催用户推送任务
         "awaiting_handoff": card["overall_status"] == "awaiting_handoff" and not pending,

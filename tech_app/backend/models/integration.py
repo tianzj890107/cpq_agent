@@ -155,6 +155,7 @@ class IntegrationPartRef(BaseModel):
 class IntegrationParamFill(BaseModel):
     """「整合参数」智能补全给出的一条建议。**是建议，不是结论** —— 由人过目后才写入。"""
     code: str = Field("", description="报价成品参数字典里的字段编码，如 rated_voltage")
+    source: str = Field("model_suggestion", description="平台标记来源，模型不得自证需求事实")
     value: str = Field("", description="建议值。推不出来就留空，不要编")
     unit: Optional[str] = Field(None, description="单位，与字典一致时可不给")
     basis: str = Field("", description="这个值是怎么来的：哪个零件、哪条需求、哪次测算")
@@ -308,6 +309,11 @@ class FinanceHandoff(BaseModel):
     target_name: str = ""
     sent_at: Optional[str] = None
     sent_by: Optional[str] = None
+    draft: bool = False
+    source_business_parts_hash: str = ""
+    source_process_confirmation_hash: str = ""
+    target_user_id: str = ""
+    target_username: str = ""
 
 
 class IntegrationWaiver(BaseModel):
@@ -335,9 +341,16 @@ class IntegrationPlan(BaseModel):
     project_id: Optional[str] = None
     requirement_note: str = Field("", description="用户在 2.2 输入的整合需求(参与参数推荐)")
     quantity: int = Field(1, description="成本测算的核算批量(台)")
+    packaging_cut_settings: dict = Field(default_factory=dict, description="包装开料余量配置，不改变成品需求")
+    packaging_process_confirmation: dict = Field(default_factory=dict, description="当前包装零件工艺的人工确认及输入版本")
     drawings: List[IntegrationDrawing] = Field(default_factory=list, description="整合图纸")
     params: Optional[IntegrationParamPlan] = Field(None, description="参数推荐结果")
     process: Optional[ProcessPlan] = Field(None, description="组装工艺路线")
+    packaging_assembly_scope: Optional[str] = None
+    packaging_assembly_input_hash: Optional[str] = None
+    packaging_assembly_part_count: Optional[int] = None
+    packaging_assembly_attempt: dict = Field(default_factory=dict, description='最近一次组装推荐的有效数量、隔离原因与历史保留状态')
+    packaging_assembly_history: List[dict] = Field(default_factory=list, description='被新有效结果替换的组装工艺及原输入版本，只追加')
     cost: Optional[CostAnalysis] = Field(None, description="整机成本测算")
     # 「参数推荐」的确认：整机参数与连接关系、BOM 由人核对过一遍才往下走。
     # 与 params_final 分开 —— 那个是最后交给报价前的收口，这个是这一环节本身的定稿。
@@ -349,6 +362,8 @@ class IntegrationPlan(BaseModel):
     process_confirmed: bool = Field(False, description="组装工艺已确认")
     process_confirmed_by: Optional[str] = None
     process_confirmed_at: Optional[str] = None
+    packaging_route_scheme_id: Optional[str] = Field(
+        None, description="包装项目路线所属方案；防止切换方案后沿用其他方案的路线")
     # 「整合参数」环节：成本测算之后的收口，确认报价要的成品参数都填齐了。
     # 单独一个标记而不是"必填都非空"就算完成 —— 补填是人做的判断，得有人按下确认，
     # 才谈得上"这份参数可以交给报价"。

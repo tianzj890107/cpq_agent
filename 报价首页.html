@@ -1279,6 +1279,41 @@
         <p class="greeting-subtitle">今天我能帮你做些什么？</p>
       </div>
 
+      <!-- 报价路径：精准 / 快速（逆向快速报价第 1 批，Spec §2.6）。
+           两个入口都挂在「报价」下：精准报价走既有链路，快速报价从标准成交案例出发。
+           可见行业写在按钮的 data-industries 上（取值同仓库根 cpq_industries.INDUSTRY_KEYS），
+           由下面的 syncQuoteModeEntries() 跟着行业下拉切换 —— 页面不维护第二份行业清单。
+           非包装行业不出现快速报价：标准案例库是包装案例库（cpq_quick_quote_case.INDUSTRY）。 -->
+      <div class="quote-mode-row" id="quoteModeRow" style="display:none">
+        <span class="quote-mode-label">报价路径</span>
+        <span class="quote-mode-badge" id="qqModeBadge">精准报价</span>
+        <button type="button" class="quote-mode-entry" data-quote-mode="precise"
+          data-industries="packaging">精准报价</button>
+        <button type="button" class="quote-mode-entry quote-mode-entry--quick" data-quote-mode="quick"
+          data-industries="packaging">快速报价</button>
+      </div>
+
+      <!-- 快速报价工作区（Spec docs/specs/quick-quote-home-wiring-and-read-diagnostics.md §C1/§C2）：
+           建实例 → 匹配 → 选基准 → 改参数 → 重算 → 出价 → 转精准 这七个工作区命令的按钮入口，
+           以及四列对比表与报价段（出价 / 转精准）的落点。行与金额一律取后端工作区
+           （QuickQuotePanel.workspaceState），本页不重算价格、不造第二份话术。 -->
+      <section class="quick-quote-workspace" id="quickQuoteWorkspace" hidden
+               aria-label="快速报价工作区">
+        <div class="qq-ws-head">快速报价工作区（先建实例，再匹配 → 选基准 → 改参数 → 重算 → 出价）</div>
+        <div class="qq-ws-bar">
+          <button type="button" class="qq-ws-btn" id="qqWorkspaceSession">1 建实例</button>
+          <button type="button" class="qq-ws-btn" id="qqWorkspaceMatch">2 匹配案例</button>
+          <button type="button" class="qq-ws-btn" id="qqWorkspaceBaseline">3 选为基准</button>
+          <button type="button" class="qq-ws-btn" id="qqWorkspaceSave">4 保存改动</button>
+          <button type="button" class="qq-ws-btn" id="qqWorkspaceReprice">5 重算</button>
+          <button type="button" class="qq-ws-btn" id="qqWorkspaceConfirm">出价（落版本）</button>
+          <button type="button" class="qq-ws-btn" id="qqWorkspacePrecise">转精准报价</button>
+          <button type="button" class="qq-ws-btn" id="qqOpenCaseLibrary">案例库</button>
+          <span class="qq-ws-hint" id="qqWorkspaceStatus"></span>
+        </div>
+        <div class="qq-ws-body" id="qqWorkspaceBody"></div>
+      </section>
+
       <!-- Category Tags -->
       <div class="category-tags">
         <span class="category-tag active"><i class="ti ti-brain"></i> 报价助手</span>
@@ -1298,12 +1333,12 @@
             <i class="ti ti-upload"></i>
             <span id="uploadLabel">上传文件</span>
             <input id="fileInput" type="file" multiple hidden
-              accept=".doc,.docx,.pdf,.xls,.xlsx,.csv,.md,.txt,.png,.jpg,.jpeg">
+              accept=".dwg,.dxf,.step,.stp,.doc,.docx,.pdf,.xls,.xlsx,.csv,.md,.txt,.png,.jpg,.jpeg">
           </div>
           <!-- 技术工艺：图纸 / 需求文档 分开上传（仅 tech 模式显示） -->
           <div class="upload-section" id="techUploadDraw" style="display:none">
             <i class="ti ti-photo"></i>
-            <span id="techDrawLabel">上传图纸</span>
+            <span id="techDrawLabel">上传资料</span>
             <input id="techDrawInput" type="file" multiple hidden
               accept="image/*,.pdf,.dwg,.dxf,.step,.stp,.sldprt,.stl,.sat">
           </div>
@@ -1313,15 +1348,17 @@
             <input id="techReqInput" type="file" multiple hidden
               accept=".pdf,.doc,.docx,.xls,.xlsx,.csv,.md,.txt,.json,image/*">
           </div>
-          <!-- 技术工艺：行业模板（仅 tech 模式显示）。它决定需求单「三、产品技术规格」
-               整段用哪套字段（半导体/电池/电器各一套），所以必须在建单前选。 -->
-          <div class="upload-section" id="techIndustryBox" style="display:none" title="决定需求单产品技术规格用哪套字段">
+          <!-- 行业模板：报价模式与技术工艺模式共用同一个下拉（不再按模式隐藏）。
+               它决定需求单「三、产品技术规格」整段用哪套字段，所以必须在建单前选。
+               选项清单的唯一事实源是仓库根 cpq_industries.py，这里保持同序同值。 -->
+          <div class="upload-section" id="techIndustryBox" title="决定需求单产品技术规格用哪套字段">
             <i class="ti ti-category-2"></i>
             <select id="techIndustry" aria-label="行业模板"
               style="border:none;background:transparent;color:inherit;font-size:13px;font-weight:600;cursor:pointer;outline:none">
               <option value="semiconductor">半导体</option>
               <option value="battery">电池</option>
               <option value="appliance">电器</option>
+              <option value="packaging">包装</option>
             </select>
           </div>
           <div class="char-counter">0/500</div>
@@ -1427,7 +1464,7 @@
         <div class="pj-upload-row">
           <button type="button" class="modal-btn secondary" id="pjUploadBtn"><i class="ti ti-upload"></i> 上传文档</button>
           <input id="pjFileInput" type="file" multiple hidden
-            accept=".doc,.docx,.pdf,.xls,.xlsx,.csv,.md,.txt,.json,.png,.jpg,.jpeg">
+            accept=".dwg,.dxf,.step,.stp,.doc,.docx,.pdf,.xls,.xlsx,.csv,.md,.txt,.json,.png,.jpg,.jpeg">
           <span class="hint" id="pjFiles" style="margin-top:0">未上传文档</span>
         </div>
         <div class="hint" id="pjMsg"></div>
@@ -1499,8 +1536,63 @@
 
   <!-- cpq_auth.js 必须在页面自己的脚本之前：它提供 cpqAuthFetch（统一带票），
        而页面初始化阶段就会请求 /agents/* 与技术工艺 /api/*。 -->
+  <!-- 包装第 8 批：包装报价分区渲染入口（包装卡片的 s3/s4/s5 四段分区）。
+       只在快照里确实有 packaging_package 时生效，非包装卡片原样走既有工作台。 -->
+  <style>
+    .pkg-quote-warning { margin: 8px 0 12px; padding: 9px 12px; border: 1px solid var(--color-primary-border); border-radius: 8px; background: var(--color-primary-light); color: var(--color-primary-active); font-size: 12px; line-height: 1.5; }
+    .pkg-quote-section { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--color-border, #e5e7eb); border-radius: 8px; }
+    .pkg-quote-section-title { margin: 0 0 6px; font-size: 13px; font-weight: 600; }
+    .pkg-quote-fields { display: grid; grid-template-columns: max-content 1fr; gap: 2px 10px; margin: 0; font-size: 12px; }
+    .pkg-quote-fields dt { color: var(--color-text-muted, #6b7280); }
+    .pkg-quote-fields dd { margin: 0; }
+    .pkg-quote-rows { width: 100%; border-collapse: collapse; font-size: 12px; }
+    .pkg-quote-rows td { padding: 3px 6px; border-bottom: 1px solid var(--color-border, #f0f1f3); vertical-align: top; }
+    .pkg-quote-empty { margin: 6px 0; font-size: 12px; color: var(--color-text-muted, #6b7280); }
+    /* 报价路径：精准 / 快速（逆向快速报价第 1 批，Spec §2.6） */
+    .quote-mode-row { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; }
+    .quote-mode-label { font-size: 12px; color: var(--text-tertiary); }
+    .quote-mode-entry { display: inline-flex; align-items: center; gap: 4px; padding: 5px 12px;
+      font-size: 13px; font-weight: 600; color: var(--color-primary); background: var(--color-primary-light);
+      border: 1px solid var(--color-primary-border); border-radius: var(--radius-full); cursor: pointer;
+      transition: background var(--transition-fast); }
+    .quote-mode-entry:hover { background: #DCE9FB; }
+    .quote-mode-entry--active { color: #FFFFFF; background: var(--color-primary);
+      border-color: var(--color-primary); }
+    .quote-mode-entry--active:hover { background: var(--color-primary-hover); }
+    body.quick-workspace-page .chat-container > :not(#quickQuoteWorkspace) { display: none !important; }
+    body:not(.quick-workspace-page) #quickQuoteWorkspace { display: none !important; }
+    body.quick-workspace-page #quickQuoteWorkspace { width: 100%; min-height: 70vh; background: white; }
+    /* 快速报价面板（quick-quote-panel.js 的容器） */
+    .qq-mask { position: fixed; inset: 0; z-index: 300; background: rgba(17, 24, 39, .45);
+      display: flex; align-items: center; justify-content: center; padding: 24px; }
+    .qq-panel { width: min(920px, 100%); max-height: 86vh; overflow: auto; background: var(--bg-card);
+      border-radius: var(--radius-lg); box-shadow: var(--shadow-md); padding: 20px 22px; }
+    .qq-head { display: flex; align-items: center; gap: 12px; }
+    .qq-title { font-size: 16px; font-weight: 700; margin: 0; }
+    .qq-modes { display: flex; gap: 6px; margin-left: auto; }
+    .qq-mode { padding: 4px 12px; font-size: 13px; border-radius: var(--radius-full);
+      border: 1px solid var(--border-color); background: var(--bg-hover); cursor: pointer; }
+    .qq-mode.is-active { color: #FFFFFF; background: var(--color-primary); border-color: var(--color-primary); }
+    .qq-close { padding: 4px 12px; font-size: 13px; border-radius: var(--radius-md);
+      border: 1px solid var(--border-color); background: var(--bg-card); cursor: pointer; }
+    .qq-intro { margin: 12px 0; font-size: 13px; color: var(--text-secondary); }
+    .qq-steps { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 12px; padding: 0; list-style: none; }
+    .qq-steps li { padding: 3px 10px; font-size: 12px; border-radius: var(--radius-full);
+      background: var(--color-primary-page); color: var(--color-primary); }
+    .qq-summary { margin: 0 0 8px; font-size: 13px; font-weight: 600; }
+    .qq-cases { width: 100%; border-collapse: collapse; font-size: 12px; }
+    .qq-cases th, .qq-cases td { padding: 5px 8px; border-bottom: 1px solid var(--border-light); text-align: left; }
+    .qq-blocked { color: var(--color-orange, #F97316); }
+    .qq-ok { color: var(--color-green); }
+    .qq-case-blocked td { color: var(--text-tertiary); }
+    .qq-empty, .qq-error { margin: 10px 0; font-size: 13px; color: var(--color-orange, #F97316); }
+    .qq-notes { margin: 14px 0 0; padding-left: 18px; font-size: 12px; color: var(--text-secondary); }
+  </style>
   <!-- 批次 10 / ## 139：首页唯一口径模块（三页签 + 待办口径 + 卡片渲染口径），必须在业务脚本之前加载 -->
   <script src="tech-home-board.js?v=b11"></script>
+  <script src="packaging-quote-panel.js?v=20261010-styles"></script>
+  <script src="/file-policy.js?v=20261015-2"></script>
+  <script src="quick-quote-panel.js?v=20261015-files1"></script>
   <script src="cpq_auth.js"></script>
   <script>
     // 导航展开/收起
@@ -1601,9 +1693,10 @@
     const WF = { cards: [], tasks: [], loaded: false };
     function wfUser() { return (window.cpqAuth && cpqAuth.user()) || null; }
 
-    async function wfLoad() {
+    async function wfLoad(tasksOnly=false) {
       if (!wfUser()) { WF.cards = []; WF.tasks = []; WF.loaded = false; wfBadge(); return; }
       try {
+        if(tasksOnly){const t=await cpqAuth.api('/wf/tasks');WF.tasks=t.tasks || [];WF.loaded=true;wfBadge();return;}
         const [c, t] = await Promise.all([cpqAuth.api('/wf/cards'), cpqAuth.api('/wf/tasks')]);
         WF.cards = c.cards || []; WF.tasks = t.tasks || []; WF.loaded = true;
       } catch (e) { WF.cards = []; WF.tasks = []; WF.loaded = false; }
@@ -1716,28 +1809,12 @@
     async function openTechProject(projectId) {
       if (!projectId) return;
       let stage = 'requirement-create';
-      const id = encodeURIComponent(projectId);
-      try {
-        const [flow, projectData, aggregate, costDetail] = await Promise.all([
-          cpqAuthFetch('/api/projects/' + id + '/workflow')
-            .then(r => r.ok ? r.json() : null),
-          cpqAuthFetch('/api/projects/' + id)
-            .then(r => r.ok ? r.json() : null),
-          cpqAuthFetch('/api/projects/' + id + '/summary')
-            .then(r => r.ok ? r.json() : null),
-          cpqAuthFetch('/api/projects/' + id + '/cost-review')
-            .then(r => r.ok ? r.json() : null)
-            .catch(() => null),
-        ]);
-        const steps = (aggregate && aggregate.steps) || {};
-        stage = techStageFromFlow(flow, projectData, {
-          integration: steps.integration || {},
-          cost_review: steps.cost_review || {},
-          cost_detail: costDetail || {},
-        }) || stage;
-      } catch (e) { /* 拉不到状态时落 1.1，页内可继续定位 */ }
+      const row = (SESSIONS.tech || []).find(item => String(item.id) === String(projectId));
+      const target = row?.card?.primary_action?.target;
+      const params = target ? new URL(target, window.location.href).searchParams : null;
+      stage = params?.get('stage') || stage;
       try { if (window.TechHomeBoard) window.TechHomeBoard.rememberRecent(projectId); } catch (e) {}
-      window.location.href = techWorkbenchUrl(stage, projectId);
+      window.location.href = techWorkbenchUrl(stage, projectId) + (params?.get('view') ? '&view=' + encodeURIComponent(params.get('view')) : '') + (!target ? '&restore=1' : '');
     }
 
     // 领取任务并打开对应的工作台。
@@ -1825,11 +1902,26 @@
       const wait = board.waitingText(card);
       const anomaly = card.anomaly && card.anomaly.has_anomaly;
       let out = (stage && stage !== '—') ? '<br>当前阶段：<span>' + escH(stage) + '</span>' : '';
+      const progress = card.packaging_progress || {};
+      if (Array.isArray(progress.completed) && progress.completed.length) {
+        out += '<br>包装已完成：<span>' + escH(progress.completed.join('、')) + '</span>';
+        if (Number(progress.cost_gap_count || 0) > 0) {
+          out += ' · <span>成本缺口 ' + escH(progress.cost_gap_count) + ' 项（仅草稿）</span>';
+        }
+      }
+      if (progress.read_error) out += '<br>包装进度读取失败：<span>' + escH(progress.read_error) + '</span>';
       if (wait) out += (out ? ' · ' : '<br>') + '在等：<span>' + escH(wait) + '</span>';
       if (anomaly) out += ' · <span style="color:var(--color-red)">有异常</span>';
       return out;
     }
     function cardHtml(mode, s) {
+      if (mode === 'quote') {
+        const card = wfCardOf(s.id);
+        if (card) s = Object.assign({}, s, {
+          title: card.project_name || card.title || s.title,
+          customer: card.customer || s.customer,
+        });
+      }
       const st = techCardStage(s) || statusOf(mode, s);
       const info = mode === 'quote'
         ? '客户名称：<span>' + escH(s.customer || '—') + '</span>'
@@ -1840,14 +1932,17 @@
             : '使用模型：<span>' + escH(s.model || '—') + '</span>';
       const title = s.title || '未命名会话';
       const date = (s.updated || s.created || '').replace('T', ' ').slice(0, 16);
+      const quickTag = (mode === 'quote' && (s.quote_mode === 'quick' || quickQuoteKnownIds().indexOf(String(s.id)) !== -1))
+        ? '<span class="request-tag request-tag--quick">快速报价</span>' : '';
       return '<div class="request-card" data-id="' + escH(s.id) + '">' +
         '<div class="request-card-header"><span class="request-id">' + escH(quoteNo(mode, s)) + '</span>' +
+        quickTag +
         '<span class="request-status ' + st[1] + '">' + escH(st[0]) + '</span></div>' +
         '<div class="request-title">' + escH(title) + '</div>' +
         '<div class="request-info">' + info + '</div>' +
         '<div class="request-footer"><div class="request-creator">' +
         '<div class="creator-avatar">' + escH(String(title).charAt(0) || '—') + '</div>' +
-        escH(date) + ' · ' + (Number(s.turns) || 0) + ' 轮</div>' +
+        escH(date) + ' · ' + (s.turns == null ? '—' : Number(s.turns) || 0) + ' 轮</div>' +
         '<span><span class="request-detail">详情</span>' +
         (mode === 'tech' ? '' : '<button class="card-del" title="删除该记录"><i class="ti ti-trash"></i></button>') + '</span></div></div>';
     }
@@ -1889,6 +1984,10 @@
     const LOAD_INFLIGHT = {};
     async function loadCards(mode) {
       if (!cardGrid) return;
+      if (mode === 'tech') {
+        if(!currentTab().startsWith('待办任务')) { renderTechProjectPage(); await loadTechProjectPage(true); }
+        wfLoad(true).then(() => { if(currentMode === mode) renderCards(); }).catch(() => {}); return;
+      }
       if (LOAD_INFLIGHT[mode]) return LOAD_INFLIGHT[mode];
       const run = (async () => {
         cardGrid.innerHTML = '<div class="cards-empty">加载中…</div>';
@@ -1901,7 +2000,7 @@
             if (!wfUser()) throw new Error('尚未登录，请先登录后再查看技术工艺项目');
             let data;
             try {
-              data = await window.cpqAuth.api('/api/projects');
+              data = await homeBoundedRequest(signal => window.cpqAuth.api('/api/projects', { signal }));
             } catch (e) {
               throw new Error('项目接口读取失败：' + ((e && e.message) || '未知错误'));
             }
@@ -1913,7 +2012,7 @@
               title: pp.project_name || pp.device_name || pp.source_filename || '未命名工艺项目',
               project: pp.project_name || pp.device_name || pp.source_filename || '',
               created: pp.created_at || '', updated: pp.updated_at || pp.created_at || '',
-              status: pp.status || '', turns: 0,
+              status: pp.status || '', turns: pp.turns ?? null,
               card: pp.card || null,
             }));
             TECH_SCOPE_ROWS.mine = SESSIONS.tech;
@@ -1925,7 +2024,7 @@
           SESSIONS[mode] = null;
           SESSION_ERROR = (e && e.message) || '读取失败';
         }
-        if (mode === 'quote' || mode === 'tech') await wfLoad();   // 我的卡片 + 待办任务（含技术工艺支线）
+        if (mode === 'quote' || mode === 'tech') wfLoad().then(() => { if(currentMode === mode) renderCards(); }).catch(() => {});
         PAGE = 1;
         renderCards();
       })();
@@ -1964,6 +2063,7 @@
     function renderCards() {
       if (!cardGrid) return;
       const mode = currentMode;
+      if (mode === 'tech' && !currentTab().startsWith('待办任务')) { renderTechProjectPage(); return; }
       let rows = SESSIONS[mode];
       const info = document.querySelector('.pagination-info');
       const ctrl = document.querySelector('.pagination-controls');
@@ -2012,6 +2112,13 @@
         const entryId = techEntryId(tab);
         if (entryId !== 'mine') {
           const scoped = techScopedRows(entryId);
+          if (scoped === false) {
+            cardGrid.innerHTML = '<div class="cards-empty">项目列表读取失败：' + escH(SESSION_ERROR || '请求超时')
+              + '。<br><button class="icon-btn" onclick="techLoadScope(\'all\', TECH_INCLUDE_ARCHIVED)">重试</button></div>';
+            if (info) info.textContent = '';
+            if (ctrl) ctrl.innerHTML = '';
+            return;
+          }
           if (scoped === undefined) {
             cardGrid.innerHTML = '<div class="cards-empty">加载中…</div>';
             if (info) info.textContent = '';
@@ -2049,6 +2156,13 @@
           card.addEventListener('click', (e) => {
             if (e.target.closest('.card-del')) return;   // 点删除不进详情
             if (mode === 'tech') { openTechProject(card.dataset.id); return; }
+            /* 报价卡片：quote_mode 以服务端实例为准（Spec §2 末句）—— 快速卡片回快速工作区，
+               不能重放精准 Agent 历史；不是快速实例时由 openQuickQuoteCard 走既有精准入口。 */
+            if (mode === 'quote') {
+              if ((pageRows[i] || {}).quote_mode === 'quick') rememberQuickQuoteSession(card.dataset.id);
+              openQuickQuoteCard(card.dataset.id).catch(() => {});
+              return;
+            }
             try { sessionStorage.setItem(OPEN_KEYS[mode], card.dataset.id); } catch (e2) {}
             window.location.href = encodeURI(PAGES[mode]);
           });
@@ -2071,7 +2185,12 @@
         });
       }
     }
-    let currentMode = 'quote';
+    let currentMode = 'quote';          // 助手标签（quote/config/rule/tech）
+    /* 报价路径是业务状态（Spec docs/specs/quick-quote-entry-routing-and-packaging-isolation.md §2）：
+       precise|quick 闭集，随业务实例存服务端（建实例时带 quote_mode），本地键只用于刷新恢复。 */
+    let activeQuoteMode = 'precise';
+    let quickQuoteExtractView = null;   // 最近一次需求抽取视图（Spec §4：必须上屏给用户核对）
+    let quickQuoteCreating = false;
 
     const fileInput = document.getElementById('fileInput');
     const uploadSection = document.getElementById('uploadSection');
@@ -2084,6 +2203,8 @@
     const techArchivedFilterEl = document.getElementById('techArchivedFilter');
     let pickedFiles = [];       // 文件名
     let pickedContents = [];    // { name, text, truncated } —— 提取出的文字，带到工作台
+    let pickedQuoteRefs = [];
+    let quoteUploadError = '';
     let homeParsing = false;    // 附件解析进行中
     const TEXT_EXT_H = /\.(txt|md|csv|tsv|json|log)$/i;
     const DOC_EXT_H = /\.(pdf|docx|xlsx)$/i;
@@ -2098,7 +2219,18 @@
     }
     // 文本类浏览器直接读；PDF/Word/Excel 交后端 /api/extract 提取文字。
     async function extractHomeFile(file) {
-      if (TEXT_EXT_H.test(file.name)) {
+      await window.CPQFilePolicy.ready;
+      const error=window.CPQFilePolicy.validate(file,'asset');if(error)throw Error(error);
+      if (currentMode === 'quote') {
+        try {
+          const saved = await window.cpqAuth.api('/wf/quote-files', {method:'POST', body:{name:file.name,data:await fileToBase64(file)}});
+          if (!saved.file) throw new Error(saved.error || '原文件保存失败');
+          pickedQuoteRefs.push(saved.file);
+          sessionStorage.setItem('cpq:quoteFileRefs', JSON.stringify(pickedQuoteRefs));
+        } catch (e) { quoteUploadError = e.message || '原文件保存失败'; alert(quoteUploadError); return {}; }
+      }
+      if(window.CPQFilePolicy.capability('quote_text',file.name).mode==='save_only')return {notice:window.CPQFilePolicy.describe('quote_text',file.name)};
+      if (TEXT_EXT_H.test(file.name) || /\.(yaml|yml|ini)$/i.test(file.name)) {
         try { return { text: (await file.text()).slice(0, 200000) }; } catch (e) { return {}; }
       }
       if (DOC_EXT_H.test(file.name)) {
@@ -2123,9 +2255,10 @@
         if (uploadLabel) uploadLabel.textContent = pickedFiles.length
           ? (pickedFiles.length === 1 ? '解析中…' : `解析 ${pickedFiles.length} 个文件…`) : '上传文件';
         pickedContents = [];
+        pickedQuoteRefs = []; quoteUploadError = '';
         homeParsing = true;
         for (const file of files) {
-          const res = await extractHomeFile(file);
+          let res;try{res=await extractHomeFile(file);}catch(error){quoteUploadError=error.message;alert(error.message);res={};}
           if (res.text) pickedContents.push({ name: file.name, text: res.text, truncated: res.truncated });
         }
         homeParsing = false;
@@ -2162,36 +2295,503 @@
       if (techDrawLabel) techDrawLabel.textContent = '上传图纸';
       if (techReqLabel) techReqLabel.textContent = '上传需求文档';
     }
-    // tech 模式切到「图纸 / 需求文档」两个槽 + 行业模板，隐藏通用「上传文件」；离开 tech 时还原。
+    // tech 模式切到「图纸 / 需求文档」两个槽，隐藏通用「上传文件」；离开 tech 时还原。
+    // 行业模板两种模式都要能选（报价也要带行业），所以这里不再按模式隐藏。
     function applyUploadMode(mode) {
       const isTech = mode === 'tech';
       if (uploadSection) uploadSection.style.display = isTech ? 'none' : '';
       if (techUploadDraw) techUploadDraw.style.display = isTech ? '' : 'none';
       if (techUploadReq) techUploadReq.style.display = isTech ? '' : 'none';
-      const ib = document.getElementById('techIndustryBox');
-      if (ib) ib.style.display = isTech ? '' : 'none';
       if (isTech) resetTechUpload();
     }
     /* 行业模板：记住上次选择——同一个人通常连着建同一行业的单子，
-       每次都退回「半导体」等于每次都要重选。 */
+       每次都退回「半导体」等于每次都要重选。
+       可选清单的唯一事实源是仓库根 cpq_industries.py；这里直接读下拉自己的
+       option，不再维护第二份硬编码行业数组，避免加行业时两边跑偏。 */
     const TECH_INDUSTRY_KEY = 'cpq:tech:industry';
-    const TECH_INDUSTRIES = ['semiconductor', 'battery', 'appliance'];
+    function techIndustryOptions() {
+      const el = document.getElementById('techIndustry');
+      return el ? Array.prototype.map.call(el.options, option => option.value) : [];
+    }
     function techIndustry() {
       const el = document.getElementById('techIndustry');
       const v = (el && el.value) || '';
-      return TECH_INDUSTRIES.includes(v) ? v : 'semiconductor';
+      return techIndustryOptions().includes(v) ? v : 'semiconductor';
     }
     (function initTechIndustry() {
       const el = document.getElementById('techIndustry');
       if (!el) return;
       const saved = localStorage.getItem(TECH_INDUSTRY_KEY);
-      if (TECH_INDUSTRIES.includes(saved)) el.value = saved;
+      if (techIndustryOptions().includes(saved)) el.value = saved;
       el.addEventListener('change', () => localStorage.setItem(TECH_INDUSTRY_KEY, el.value));
+    })();
+    /* 报价路径：精准 / 快速（逆向快速报价第 1 批，Spec §2.6）。
+       入口的可见行业写在按钮自己的 data-industries 上（取值同 cpq_industries.INDUSTRY_KEYS），
+       这里只按当前行业显示/隐藏，不新增第二份行业清单、也不替用户切行业。
+       快速报价只对包装开放 —— 标准案例库是包装案例库，其它行业点了也只会看到一条错误。 */
+    function quoteModeEntries() {
+      // 只认首页这一行：快速报价面板里也有同名的 data-quote-mode 按钮，别把它们一起隐藏。
+      return Array.prototype.slice.call(
+        document.querySelectorAll('#quoteModeRow [data-quote-mode]'));
+    }
+    /* ── 报价路径的显式状态（Spec quick-quote-entry-routing-and-packaging-isolation §2/§3）──
+       首页必须维护 activeQuoteMode（precise|quick）：按钮先存模式再开面板，提交时按模式分流；
+       行业离开包装自动退回 precise 并收起未确认的快速工作区。模式也随业务实例存服务端
+       （建实例带 quote_mode），刷新 / 卡片再次进入按它恢复，不靠 DOM class 或临时闭包。 */
+    const QUOTE_MODE_KEY = 'cpq:quoteMode';
+    const QUOTE_MODE_VALUES = ['precise', 'quick'];
+    const QUICK_SESSIONS_KEY = 'cpq:quickSessions';
+    function normalizeQuoteMode(mode) {
+      const value = String(mode || '').trim().toLowerCase();
+      return QUOTE_MODE_VALUES.indexOf(value) === -1 ? 'precise' : value;
+    }
+    function storedQuoteMode() {
+      try { return normalizeQuoteMode(sessionStorage.getItem(QUOTE_MODE_KEY)); } catch (e) { return 'precise'; }
+    }
+    function quickQuoteKnownIds() {
+      try {
+        const raw = JSON.parse(sessionStorage.getItem(QUICK_SESSIONS_KEY) || '[]');
+        return Array.isArray(raw) ? raw.map(String) : [];
+      } catch (e) { return []; }
+    }
+    function rememberQuickQuoteSession(sessionId) {
+      const id = String(sessionId || '');
+      if (!id) return;
+      const ids = quickQuoteKnownIds();
+      if (ids.indexOf(id) === -1) ids.push(id);
+      try { sessionStorage.setItem(QUICK_SESSIONS_KEY, JSON.stringify(ids.slice(-50))); } catch (e) {}
+    }
+    function syncQuoteModeBadge() {
+      const badge = document.getElementById('qqModeBadge');
+      if (badge) badge.textContent = activeQuoteMode === 'quick' ? '快速报价' : '精准报价';
+      quoteModeEntries().forEach((el) => {
+        const on = el.getAttribute('data-quote-mode') === activeQuoteMode;
+        el.classList.toggle('quote-mode-entry--active', on);
+        el.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+    }
+    function setActiveQuoteMode(mode, opts) {
+      const next = normalizeQuoteMode(mode);
+      activeQuoteMode = next;
+      try { sessionStorage.setItem(QUOTE_MODE_KEY, next); } catch (e) {}
+      syncQuoteModeBadge();
+      const box = quickQuoteWorkspaceBox();
+      if (next !== 'quick' && box && !(opts && opts.keepWorkspace)) {
+        /* 离开快速路径：收起工作区并清掉未确认的临时视图（已落卡的版本仍在服务端）。 */
+        box.hidden = true;
+        const host = document.getElementById('qqWorkspaceBody');
+        if (host) host.innerHTML = '';
+        quickQuoteExtractView = null;
+      }
+      return next;
+    }
+    /* 刷新 / 返回首页：先按本地恢复键把模式与徽标摆正（实例里的 quote_mode 是服务端权威，
+       打开卡片时再以它为准覆盖）。 */
+    function restoreActiveQuoteMode() {
+      return setActiveQuoteMode(techIndustry() === 'packaging' ? storedQuoteMode() : 'precise', {keepWorkspace: false});
+    }
+    /* 首页提交的唯一分流（Spec §3）：报价页的 quick 留在首页快速工作区，其余走既有路径。 */
+    function routeQuoteSubmission(intent, requirement) {
+      const text = String(requirement || '');
+      if (intent === 'quote' && activeQuoteMode === 'quick') return submitQuickQuoteRequirement(text);
+      return requestNavigate(intent, text);
+    }
+    function syncQuoteModeEntries() {
+      const wrap = document.getElementById('quoteModeRow');
+      if (!wrap) return;
+      const industry = techIndustry();
+      // 行业离开包装：标准案例库是包装案例库，快速路径不成立 → 自动退回精准并收起工作区。
+      if (industry !== 'packaging' && activeQuoteMode === 'quick') setActiveQuoteMode('precise');
+      let visible = 0;
+      quoteModeEntries().forEach((el) => {
+        const allowed = (el.getAttribute('data-industries') || '')
+          .split(',').map(v => v.trim()).filter(Boolean);
+        const show = allowed.indexOf(industry) !== -1;
+        el.style.display = show ? '' : 'none';
+        if (show) visible += 1;
+      });
+      wrap.style.display = visible ? '' : 'none';
+    }
+    function openQuickQuotePanel() {
+      if (!window.QuickQuotePanel) {
+        alert('快速报价面板未加载（quick-quote-panel.js 没取到），请刷新页面后重试。');
+        return;
+      }
+      const panel = window.QuickQuotePanel;
+      // 案例维护的动作出口（Spec 批 12 §2.5）：面板只画按钮，写请求与刷新都在这里。
+      // 面板新增的 onAction 覆盖 fill_case_fields / review_case 两类动作，
+      // 更细的 onCaseFill / onCaseReview 两个回调负责把「补哪个字段、审到什么状态」问清楚。
+      const reloadPanel = () => openQuickQuotePanel();
+      const runCaseAction = (fn) => Promise.resolve()
+        .then(fn)
+        .then((out) => {
+          if (out && out.ok === false) {
+            alert(out.error || '案例没改成功');
+            return;
+          }
+          const changed = (out && out.changed) || [];
+          if (changed.length) {
+            alert('已更新：' + changed.map((row) => (row.label || row.field) + ' → ' + row.after).join('、'));
+          }
+          reloadPanel();                      // 动作完成后刷新案例表与 readiness 文案
+        })
+        .catch((exc) => alert('案例维护失败：' + (exc && exc.message ? exc.message : exc)));
+      const onCaseFill = (row) => {
+        if (!row || !row.case_code) { alert('没有可维护的案例'); return; }
+        const price = prompt('把「' + row.case_code + '」的标准单价补上（元，留空取消）：', '');
+        if (price === null || String(price).trim() === '') return;
+        const value = Number(String(price).trim());
+        if (!isFinite(value) || value < 0) { alert('标准单价必须是不小于 0 的数字'); return; }
+        return runCaseAction(() => panel.fillCaseFields(row.case_code, { standard_price: value }));
+      };
+      const onCaseReview = (row) => {
+        if (!row || !row.case_code) { alert('没有可维护的案例'); return; }
+        const reason = prompt('把「' + row.case_code + '」审到「已审核」的理由（可留空）：', '');
+        if (reason === null) return;
+        return runCaseAction(() => panel.reviewCase(row.case_code, 'reviewed', reason));
+      };
+      const opened = panel.open({
+        industry: techIndustry(),
+        // 出口：快速报价里随时能退回精准报价（同一条既有链路，不另造一条）。
+        onPrecise: () => requestNavigate('quote', (textarea && textarea.value.trim()) || ''),
+        onAction: (action, row) => {
+          if (action === 'fill_case_fields') return onCaseFill(row);
+          if (action === 'review_case') return onCaseReview(row);
+          if (action === 'transfer_to_precise') {
+            return requestNavigate('quote', (textarea && textarea.value.trim()) || '');
+          }
+          return undefined;                   // 其它动作照旧由面板自己兜底（标 pending）
+        },
+        onCaseFill: onCaseFill,
+        onCaseReview: onCaseReview,
+      });
+      // 案例库真实结果只喂"库现状话术"；出价按钮的开关来自服务端工作流状态
+      // （syncQuickQuoteWorkflowState，Spec §4.4），与 eligible_total 无关。
+      // 同时把字段工作区与报价段展开在首页（面板弹层里也会画一份，见 quick-quote-panel.js）。
+      if (opened && typeof opened.then === 'function') {
+        opened.then((payload) => {
+          lastQuickQuotePayload = payload || null;
+          syncQuickQuoteWorkflowState();
+          renderQuickQuoteWorkspace();
+        });
+      }
+    }
+    /* 快速报价 = **一个工作区**（Spec §4.1）：切到快速路径只展开首页工作区并给出进行中状态，
+       不先弹遮罩挡住输入框（以前"点快速报价 → 关弹层 → 再输入"就是这条遮挡链）。案例库面板
+       仍是显式动作：由工作区里的案例库入口 `qqOpenCaseLibrary` 打开。 */
+    function openQuickQuoteHomeWorkspace() {
+      const box = quickQuoteWorkspaceBox();
+      if (box) box.hidden = false;
+      syncQuickQuoteWorkflowState();
+      renderQuickQuoteWorkspace();
+      const host = document.getElementById('qqWorkspaceBody');
+      if (host && host.scrollIntoView) host.scrollIntoView({block: 'nearest', behavior: 'smooth'});
+      const ready = quickQuoteEligibleTotal();   // 只报"库里当前几条可用"，不拿它当按钮开关
+      quickQuoteStatus('快速报价：在下面按七步走（建实例 → 匹配 → 选基准 → 改参数 → 重算 → 出价），'
+        + (ready === null ? '' : ('案例库当前可用 ' + ready + ' 条。'))
+        + '要翻案例库就点「案例库」。');
+    }
+    (function initQuoteModeEntries() {
+      const industryEl = document.getElementById('techIndustry');
+      if (industryEl) industryEl.addEventListener('change', syncQuoteModeEntries);
+      syncQuoteModeEntries();
+      quoteModeEntries().forEach((el) => {
+        el.addEventListener('click', () => {
+          const mode = el.getAttribute('data-quote-mode') === 'quick' ? 'quick' : 'precise';
+          setActiveQuoteMode(mode);   // 先存模式，再展开工作区 / 进精准（Spec §2）
+          // 这里只选择新建路线；提交/卡片才进入实例页面。
+        });
+      });
+      restoreActiveQuoteMode();
+    })();
+    /* ── 快速报价工作区：七个工作区命令的真正接线（Spec
+       docs/specs/quick-quote-home-wiring-and-read-diagnostics.md §C1/§C2/§C4/§C6）──────────
+       以前首页只调用 open / fillCaseFields / reviewCase —— 建实例 → 匹配 → 选基准 → 改参数 →
+       重算 → 出价 → 转精准这七个命令**一个调用点都没有**：函数躺在 quick-quote-panel.js 里，
+       "点完"只能点到案例库。这里把它们串成一条链，并把四列对比表与报价段画进
+       #quickQuoteWorkspace。只做搬运：行、金额、话术一律取后端（workspaceState / payload），
+       前端不算价、不造第二份词表、也不自己判"这价能不能用"。 */
+    let lastQuickQuotePayload = null;
+    function quickQuotePanelApi() { return window.QuickQuotePanel || null; }
+    function quickQuoteWorkspaceBox() { return document.getElementById('quickQuoteWorkspace'); }
+    function quickQuoteStatus(text, isError) {
+      const el = document.getElementById('qqWorkspaceStatus');
+      if (!el) return;
+      el.textContent = text || '';
+      el.className = 'qq-ws-hint' + (isError ? ' is-error' : '');
+    }
+    function quickQuoteEligibleTotal() {
+      return lastQuickQuotePayload ? Number(lastQuickQuotePayload.eligible_total || 0) : null;
+    }
+    /* 七步按钮的可用性只认**服务端工作流状态**（Spec §3 末句 / §4.4）：`workflow_state` +
+       `allowed_actions` + `can_confirm` 都是后端给的。以前这里用 `eligible_total === 0` 判"能不能
+       出价" —— 库里有 2 条案例时它恒为可点（哪怕这一步根本没算过价），库没加载（null）时又会
+       误开；两种都不对。按钮 id → 服务端命令名，取值与后端 QUICK_QUOTE_ALLOWED_ACTIONS 同源。
+       「建实例」是第一步，不进这张表。
+       `priced` 是出价的唯一前置状态（Spec §4.4）：没算过价时出价必须置灰。 */
+    const QUICK_QUOTE_BUTTON_COMMANDS = {
+      qqWorkspaceMatch: 'match', qqWorkspaceBaseline: 'baseline',
+      qqWorkspaceSave: 'workspace', qqWorkspaceReprice: 'price',
+      qqWorkspaceConfirm: 'confirm', qqWorkspacePrecise: 'transfer-to-precise'
+    };
+    const QUICK_QUOTE_CONFIRM_STATES = ['priced', 'confirmed'];
+    function syncQuickQuoteWorkflowState() {
+      const panelState = (quickQuotePanelApi() || {}).workspaceState || {};
+      const current = String(panelState.workflow_state || 'created');
+      const allowed = (Array.isArray(panelState.allowed_actions) && panelState.allowed_actions.length)
+        ? panelState.allowed_actions : null;
+      Object.keys(QUICK_QUOTE_BUTTON_COMMANDS).forEach((id) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        const command = QUICK_QUOTE_BUTTON_COMMANDS[id];
+        const ok = allowed ? allowed.indexOf(command) !== -1 : true;
+        el.disabled = !ok;
+        el.title = ok ? '' : ('这一步还没到：当前「' + current + '」不允许 ' + command);
+      });
+      const confirmBtn = document.getElementById('qqWorkspaceConfirm');
+      if (!confirmBtn) return;
+      /* 出价另受服务端 `can_confirm` 约束（Spec §4.4）：门禁有缺口时为假，页面照置灰。 */
+      const canConfirm = panelState.can_confirm === true
+        && QUICK_QUOTE_CONFIRM_STATES.indexOf(current) !== -1;
+      confirmBtn.disabled = !canConfirm;
+      confirmBtn.title = canConfirm
+        ? '' : ('还没到出价：先「重算」拿到 priced 报价（当前「' + current + '」）');
+    }
+    /* 需求原文 → QUICK_MATCH_INPUT_KEYS 结构化输入（Spec
+       quick-quote-entry-routing-and-packaging-isolation §4）。抽取实现只有一份，在
+       quick-quote-panel.js 的 extractQuickQuoteInputs() 里；首页只搬运。
+       原文（requirement_text）只当证据保留 —— 直接把它送匹配器的话，匹配器拿不到
+       盒型/尺寸，只能全库瞎比，这正是本次复现的第一处根因。 */
+    function structuredQuickQuoteInputs(text) {
+      const panel = quickQuotePanelApi();
+      if (!panel || typeof panel.extractQuickQuoteInputs !== 'function') return null;
+      return panel.extractQuickQuoteInputs(String(text || ''));
+    }
+    function quickQuoteInputs(text) {
+      const raw = String(text === undefined || text === null
+        ? ((textarea && textarea.value) || '') : text);
+      if (!raw.trim()) return Object.assign({}, (quickQuotePanelApi() || {}).workspaceState?.inputs || {});
+      const view = structuredQuickQuoteInputs(raw);
+      return (view && view.inputs) || {};   // 面板没加载时返回空字段集，绝不回落成 requirement_text
+    }
+    /* 工作区上屏：四列对比表（改差异项）+ 报价段（出价 / 转精准）。 */
+    function renderQuickQuoteWorkspace() {
+      const panel = quickQuotePanelApi();
+      const box = quickQuoteWorkspaceBox();
+      const host = document.getElementById('qqWorkspaceBody');
+      if (!box || !host) return;
+      box.hidden = false;
+      host.innerHTML = '';
+      if (!panel) {
+        quickQuoteStatus('快速报价面板未加载（quick-quote-panel.js 没取到），工作区暂时不可用。', true);
+        return;
+      }
+      const state = panel.workspaceState || {};
+      /* 抽取结果先在前面（Spec §4：字段与出处必须给用户核对，缺什么也要写明）。 */
+      if (quickQuoteExtractView && typeof panel.renderQuickInputs === 'function') {
+        host.appendChild(panel.renderQuickInputs(quickQuoteExtractView));
+      }
+      /* 候选案例（Spec §3 第 4/5 条）：点一条即选为基准，后续四列对比表按它出差异。 */
+      if ((state.match || {}).candidates && typeof panel.renderQuickCandidates === 'function') {
+        host.appendChild(panel.renderQuickCandidates(state.match, {
+          onPick: (caseCode) => panel.selectQuickQuoteBaseline(caseCode)
+            .then((out) => {
+              quickQuoteStatus(out && out.ok === false
+                ? (out.error || '选基准失败') : ('已选为基准案例：' + caseCode));
+              renderQuickQuoteWorkspace();
+            })
+            .catch((exc) => quickQuoteStatus('选基准失败：'
+              + ((exc && exc.message) || exc), true)),
+        }));
+      }
+      /* 差异行取后端顶层 `diff`（Spec §4.3）：`workspace.rows` 后端从来不发，读它必然空表。 */
+      const diffHead = document.createElement('div');
+      diffHead.className = 'qq-ws-head';
+      diffHead.appendChild(document.createTextNode('参数对比'));
+      host.appendChild(diffHead);
+      const diffRows = typeof panel.quickQuoteDiffRows === 'function'
+        ? panel.quickQuoteDiffRows() : (state.diff || []);
+      host.appendChild(panel.renderDiffTable(diffRows));
+      const quoteHead = document.createElement('div');
+      quoteHead.className = 'qq-ws-head';
+      quoteHead.appendChild(document.createTextNode('报价'));
+      host.appendChild(quoteHead);
+      host.appendChild(panel.renderQuote(state.quote || {}, {onAction: onQuickQuotePanelAction}));
+    }
+    /* 出价段的两个动作（Spec §C3）：动作闭集仍是 save_quote / transfer_precise。 */
+    function onQuickQuotePanelAction(action) {
+      if (action === 'save_quote') {
+        /* 出价前的门槛只认服务端状态（Spec §4.4）：`can_confirm` 为假（还没算过价，或门禁有缺口）
+           时在这里拒发确认。以前拿"案例库里有几条可用"当许可 —— 库里有 2 条时它恒放行。 */
+        const panelState = (quickQuotePanelApi() || {}).workspaceState || {};
+        const current = String(panelState.workflow_state || 'created');
+        if (panelState.can_confirm !== true || QUICK_QUOTE_CONFIRM_STATES.indexOf(current) === -1) {
+          quickQuoteStatus('还没到出价：当前状态「' + current + '」，先在下面改参数并「重算」拿到 priced 报价。', true);
+          return undefined;
+        }
+        return runQuickQuoteConfirm();
+      }
+      if (action === 'transfer_precise') return runQuickQuoteTransfer();
+      return undefined;
+    }
+    /* 出价后那一张**首页卡片**（Spec §4.4）：版本 / 单价 / 状态都取后端 confirm 响应，就地
+       更新同一张（同一 quick session 不新增第二张项目卡），并顺手刷新清单里的这一行。 */
+    function upsertQuickQuoteCard(card) {
+      const data = card || {};
+      const id = String(data.quick_quote_session_id || data.session_id || '');
+      rememberQuickQuoteSession(id);
+      const host = document.getElementById('qqWorkspaceBody');
+      if (!host) return null;
+      let node = document.getElementById('qqHomeCard');
+      if (!node) {
+        node = document.createElement('div');
+        node.id = 'qqHomeCard';
+        node.className = 'qq-home-card';
+        host.insertBefore(node, host.firstChild);
+      }
+      node.setAttribute('data-qq-home-card', id);
+      node.textContent = '';
+      const title = document.createElement('div');
+      title.className = 'qq-home-card-title';
+      title.textContent = '首页卡片：' + (data.title || data.quick_quote_id || id || '快速报价');
+      node.appendChild(title);
+      const facts = document.createElement('ul');
+      facts.className = 'qq-quote-facts';
+      const money = (data.unit_price === null || data.unit_price === undefined)
+        ? '未标' : (Number(data.unit_price).toFixed(4) + ' ' + (data.currency || 'CNY') + '/件');
+      [['状态', data.workflow_state || ''],
+       ['版本号', String(data.version_no === undefined || data.version_no === null ? '' : data.version_no)],
+       ['单价', money],
+       ['模式', data.quote_mode || 'quick'],
+       ['更新时间', data.updated_at || '']].forEach((pair) => {
+        const li = document.createElement('li');
+        li.textContent = pair[0] + '：' + pair[1];
+        facts.appendChild(li);
+      });
+      node.appendChild(facts);
+      // 清单里那一行也刷新：卡片列表本身就是服务端 /wf/cards 的结果，不在这里另造一份。
+      if (typeof loadCards === 'function') { Promise.resolve(loadCards('quote')).catch(() => {}); }
+      return node;
+    }
+    async function runQuickQuoteConfirm() {
+      const panel = quickQuotePanelApi();
+      if (!panel) return null;
+      quickQuoteStatus('正在出价（落版本）…');
+      const out = await panel.confirmQuickQuote();
+      const failed = !!(out && out.ok === false);
+      if (failed) {
+        quickQuoteStatus(out.error || '出价失败', true);
+      } else {
+        // 同一张首页卡片就地 upsert（Spec §4.4）：版本/价格/状态取后端响应，前端不重算。
+        upsertQuickQuoteCard((out && out.card) || {
+          quick_quote_session_id: panel.quickQuoteSessionId(),
+          workflow_state: (out && out.workflow_state) || 'confirmed',
+          version_no: out && out.version_no,
+        });
+        const version = out && out.version_no;
+        quickQuoteStatus('已出价（落版本 ' + (version === undefined || version === null ? '' : version) + '）。');
+      }
+      renderQuickQuoteWorkspace();
+      syncQuickQuoteWorkflowState();
+      return out;
+    }
+    async function runQuickQuoteTransfer() {
+      const panel = quickQuotePanelApi();
+      if (!panel) return null;
+      quickQuoteStatus('正在转精准报价…');
+      const out = await panel.transferQuickQuoteToPrecise();
+      const failed = !!(out && out.ok === false);
+      quickQuoteStatus(failed ? (out.error || '转精准失败') : '已转精准报价（同一条既有链路）。', failed);
+      renderQuickQuoteWorkspace();
+      syncQuickQuoteWorkflowState();
+      return out;
+    }
+    /* 选基准**只有一个入口**（Spec §4.2）：候选案例行上的「选为基准」。这个按钮只负责把候选列表
+       带到眼前 —— 以前这里用 `prompt()` 让用户手抄案例编号，既不是"点一行就选"，也没有匹配依据。 */
+    function openQuickQuoteCandidates() {
+      const host = document.getElementById('qqWorkspaceBody');
+      if (!host) return;
+      const first = host.querySelector('[data-qq-baseline]');
+      if (first && first.scrollIntoView) first.scrollIntoView({block: 'nearest'});
+      quickQuoteStatus(first
+        ? '在候选案例里点「选为基准」即可：点一行就选定了。'
+        : '还没有候选案例：先「匹配案例」，候选会列在下面。');
+    }
+    /* 改参数**走页面字段控件**（Spec §4.3）：`prompt()` 既给不出字段名/单位/允许范围，也没法回显
+       改了什么。这里把后端给的白名单差异行交给面板的 renderQuickQuoteEditor()，提交仍走 PUT workspace。 */
+    function openQuickQuoteEditor() {
+      const panel = quickQuotePanelApi();
+      const host = document.getElementById('qqWorkspaceBody');
+      if (!panel || !host || typeof panel.renderQuickQuoteEditor !== 'function') {
+        quickQuoteStatus('快速报价面板未加载，无法编辑差异项。', true);
+        return;
+      }
+      const rows = typeof panel.quickQuoteDiffRows === 'function' ? panel.quickQuoteDiffRows() : [];
+      const box = panel.renderQuickQuoteEditor(rows, {
+        onSubmit: async (edits) => {
+          const keys = Object.keys(edits);
+          if (!keys.length) { quickQuoteStatus('还没有改动：改一项再点「保存改动」。'); return; }
+          const out = await panel.saveQuickQuoteWorkspace(edits);
+          const failed = !!(out && out.ok === false);
+          quickQuoteStatus(failed ? (out.error || '保存失败')
+            : ('工作区已保存（' + keys.length + ' 项改动）。'), failed);
+          renderQuickQuoteWorkspace();
+          syncQuickQuoteWorkflowState();
+        },
+      });
+      host.appendChild(box);
+      quickQuoteStatus('在下面直接改差异项，改完点「保存改动」。');
+    }
+    /* 七个工作区命令的按钮入口：建实例 → 匹配 → 选基准 → 改参数 → 重算 → 出价 → 转精准。
+       session 为空时由面板先建实例（Spec §C4），本页不再拼 `/sessions//baseline` 这种注定 404 的请求。 */
+    async function runQuickQuoteWorkspaceCommand(command) {
+      const panel = quickQuotePanelApi();
+      if (!panel) { quickQuoteStatus('快速报价面板未加载。', true); return; }
+      try {
+        if (command === 'session') {
+          const out = await panel.openQuickQuoteSession({industry: techIndustry()});
+          const sid = out && out.quick_quote_session_id;
+          quickQuoteStatus(sid ? ('快速报价实例：' + sid) : '建实例失败，详见案例库面板提示。', !sid);
+        } else if (command === 'match') {
+          const out = await panel.matchQuickQuoteCases(quickQuoteInputs());
+          quickQuoteStatus(out && out.ok === false ? (out.error || '匹配失败')
+            : '已按当前输入匹配候选案例：在下面点「选为基准」选一条。');
+        } else if (command === 'baseline') {
+          openQuickQuoteCandidates();
+        } else if (command === 'save') {
+          openQuickQuoteEditor();
+        } else if (command === 'reprice') {
+          const out = await panel.repriceQuickQuote();
+          quickQuoteStatus(out && out.ok === false ? (out.error || '重算失败') : '已按当前工作区重算。');
+        } else if (command === 'confirm') {
+          return await runQuickQuoteConfirm();
+        } else if (command === 'precise') {
+          return await runQuickQuoteTransfer();
+        }
+      } catch (exc) {
+        quickQuoteStatus('快速报价命令失败：' + (exc && exc.message ? exc.message : exc), true);
+      }
+      renderQuickQuoteWorkspace();
+      syncQuickQuoteWorkflowState();
+    }
+    (function initQuickQuoteWorkspace() {
+      const bindings = {qqWorkspaceSession: 'session', qqWorkspaceMatch: 'match',
+                        qqWorkspaceBaseline: 'baseline', qqWorkspaceSave: 'save',
+                        qqWorkspaceReprice: 'reprice', qqWorkspaceConfirm: 'confirm',
+                        qqWorkspacePrecise: 'precise'};
+      Object.keys(bindings).forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) el.addEventListener('click', () => runQuickQuoteWorkspaceCommand(bindings[id]));
+      });
+      // 案例库面板是显式动作（Spec §4.1）：工作区里留一个入口，不再靠"切模式时自动弹"。
+      const libraryBtn = document.getElementById('qqOpenCaseLibrary');
+      if (libraryBtn) libraryBtn.addEventListener('click', () => openQuickQuotePanel());
+      syncQuickQuoteWorkflowState();
     })();
     // 技术工艺：用首页两槽上传的文件在 tech_app 建项目，再进入统一工作台 1.1（图纸已关联）。
     async function techCreateAndGo() {
       const industry = techIndustry();
-      if (!techDrawFiles.length) {
+      if (!techDrawFiles.length && !techReqFiles.length) {
         // 没传图纸 → 进入统一工作台 1.1，在页面内现场分开上传。行业用 URL 带过去，
         // 否则这里选的「电池」到了需求页会静默变回默认的「半导体」。
         window.location.href = 'tech-workbench.html?stage=requirement-create&industry=' + encodeURIComponent(industry);
@@ -2201,7 +2801,7 @@
       if (sendBtnEl) sendBtnEl.disabled = true;
       try {
         const fd = new FormData();
-        fd.append('file', techDrawFiles[0]);                 // 2D 工程图作为项目源图
+        if(techDrawFiles[0])fd.append('file', techDrawFiles[0]);
         fd.append('note', (textarea && textarea.value.trim()) || '');
         for (let i = 1; i < techDrawFiles.length; i++) fd.append('attachments', techDrawFiles[i]);
         for (const f of techReqFiles) fd.append('attachments', f);
@@ -2246,6 +2846,57 @@
     /* ===== 批次 10 / ## 139：首页三页签（唯一口径来自 tech-home-board.js）=====
        入口定义与卡片渲染都交给该模块；本机只记住「先给你看哪几条」，归属永远问后端。 */
     const TECH_SCOPE_ROWS = { mine: null, all: null, allArchived: null };
+    const TECH_PAGE_CACHE = new Map();
+    const TECH_PAGE_REQUESTS = new Map();
+    function techProjectPageKey() {
+      return JSON.stringify([wfUser()?.username || '',wfUser()?.role || '',currentTab().startsWith('我的') ? 'mine':'all',TECH_INCLUDE_ARCHIVED,PAGE,(searchInput?.value || '').trim()]);
+    }
+    async function loadTechProjectPage(force=false) {
+      const key=techProjectPageKey();
+      if (TECH_PAGE_REQUESTS.has(key)) return TECH_PAGE_REQUESTS.get(key);
+      if (force) TECH_PAGE_CACHE.clear();
+      const run=(async()=>{
+        try {
+          await waitForHomeAuth();
+          if(!wfUser()) throw new Error('请先登录');
+          const [, ,scope,archived,page,q]=JSON.parse(key);
+          const url='/api/projects?scope='+scope+'&page='+page+'&page_size='+PAGE_SIZE+'&q='+encodeURIComponent(q)+(archived&&scope==='all'?'&include_archived=true':'');
+          const data=await homeBoundedRequest(signal=>window.cpqAuth.api(url,{signal}));
+          TECH_PAGE_CACHE.set(key,{...data,projects:(data.projects || []).map(techRowOf)});
+        } catch(error) { TECH_PAGE_CACHE.set(key,{error:error.message || '读取失败'}); }
+        if(currentMode==='tech' && techProjectPageKey()===key) renderTechProjectPage();
+      })();
+      TECH_PAGE_REQUESTS.set(key,run);
+      try{return await run;}finally{TECH_PAGE_REQUESTS.delete(key);}
+    }
+    function renderTechProjectPage() {
+      const key=techProjectPageKey(),data=TECH_PAGE_CACHE.get(key);
+      const info=document.querySelector('.pagination-info'),ctrl=document.querySelector('.pagination-controls');
+      if(techArchivedFilterEl) techArchivedFilterEl.hidden=currentTab().startsWith('我的');
+      if(!data){cardGrid.innerHTML='<div class="cards-empty">正在读取第 '+PAGE+' 页…</div>';if(info)info.textContent='';if(ctrl)ctrl.innerHTML='';loadTechProjectPage();return;}
+      if(data.error){cardGrid.innerHTML='<div class="cards-empty">读取项目失败：'+escH(data.error)+' <button class="page-btn" id="techPageRetry">重试</button></div>';document.getElementById('techPageRetry').onclick=()=>loadTechProjectPage(true);return;}
+      if(PAGE>data.pages){PAGE=Math.max(1,data.pages);renderTechProjectPage();return;}
+      SESSIONS.tech=data.projects || [];
+      cardGrid.innerHTML=SESSIONS.tech.length?SESSIONS.tech.map(row=>cardHtml('tech',row)).join(''):'<div class="cards-empty">本页没有匹配的项目</div>';
+      cardGrid.querySelectorAll('.request-card').forEach((card,index)=>{card.onclick=e=>{if(!e.target.closest('.card-del'))openTechProject(card.dataset.id);};const del=card.querySelector('.card-del');if(del)del.onclick=e=>{e.stopPropagation();deleteCard('tech',card.dataset.id,SESSIONS.tech[index]?.title);};});
+      if(info)info.textContent='共 '+data.total+' 条，第 '+PAGE+' / '+data.pages+' 页';
+      if(ctrl){let html='<button class="page-btn" data-page="'+Math.max(1,PAGE-1)+'">‹</button>';const first=Math.max(1,Math.min(PAGE-2,data.pages-5));for(let i=first;i<=Math.min(data.pages,first+5);i++)html+='<button class="page-btn'+(i===PAGE?' active':'')+'" data-page="'+i+'">'+i+'</button>';html+='<button class="page-btn" data-page="'+Math.min(data.pages,PAGE+1)+'">›</button>';ctrl.innerHTML=html;ctrl.querySelectorAll('[data-page]').forEach(button=>button.onclick=()=>{PAGE=Number(button.dataset.page);renderTechProjectPage();});}
+    }
+    const TECH_SCOPE_REQUESTS = {};
+    function homeBoundedRequest(factory, timeoutMs = 15000) {
+      const controller = new AbortController();
+      let timer;
+      const deadline = new Promise((resolve, reject) => {
+        timer = setTimeout(() => {
+          const error = new Error('读取超时，请重试；尚未取得数据，不代表清单为空');
+          error.code = 'home-request-timeout';
+          reject(error);
+          controller.abort();
+        }, timeoutMs);
+      });
+      return Promise.race([Promise.resolve().then(() => factory(controller.signal)), deadline])
+        .finally(() => clearTimeout(timer));
+    }
     let TECH_INCLUDE_ARCHIVED = false;   // 「全部项目」的「包含已归档」开关
     function techEntries() {
       const board = window.TechHomeBoard;
@@ -2280,24 +2931,29 @@
         title: pp.project_name || pp.device_name || pp.source_filename || '未命名工艺项目',
         project: pp.project_name || pp.device_name || pp.source_filename || '',
         created: pp.created_at || '', updated: pp.updated_at || pp.created_at || '',
-        status: pp.status || '', turns: 0,
+        status: pp.status || '', turns: pp.turns ?? null,
         card: pp.card || null,
       };
     }
     async function techLoadScope(scope, includeArchived) {
       const key = includeArchived ? 'allArchived' : scope;
+      if (TECH_SCOPE_REQUESTS[key]) return TECH_SCOPE_REQUESTS[key];
       TECH_SCOPE_ROWS[key] = null;
+      const run = (async () => {
       try {
         const url = '/api/projects?scope=' + encodeURIComponent(scope) +
           (includeArchived ? '&include_archived=true' : '');
-        const data = await window.cpqAuth.api(url);
+        const data = await homeBoundedRequest(signal => window.cpqAuth.api(url, { signal }));
         const arr = Array.isArray(data) ? data : (data && data.projects) || [];
         TECH_SCOPE_ROWS[key] = arr.map(techRowOf);
       } catch (e) {
-        TECH_SCOPE_ROWS[key] = [];
+        TECH_SCOPE_ROWS[key] = false;
         SESSION_ERROR = (e && e.message) || '读取失败';
       }
       if (currentMode === 'tech') renderCards();
+      })();
+      TECH_SCOPE_REQUESTS[key] = run;
+      try { return await run; } finally { delete TECH_SCOPE_REQUESTS[key]; }
     }
     // 返回该入口要渲染的行；undefined 表示正在加载（已排好下一次渲染）。
     // 「全部项目」按 TECH_INCLUDE_ARCHIVED 决定是否带上已归档（后端 include_archived）。
@@ -2410,7 +3066,7 @@
         homeParsing = true;
         for (const file of fs) {
           if (!pickedFiles.includes(file.name)) pickedFiles.push(file.name);
-          const res = await extractHomeFile(file);
+          let res;try{res=await extractHomeFile(file);}catch(error){quoteUploadError=error.message;alert(error.message);res={};}
           if (res.text) pickedContents.push({ name: file.name, text: res.text, truncated: res.truncated });
         }
         homeParsing = false;
@@ -2488,6 +3144,10 @@
         sessionStorage.setItem('cpq:projectCode', code);
         if (intent === 'quote') sessionStorage.setItem('cpq:customer', cust);
         else sessionStorage.removeItem('cpq:customer');
+        if (intent === 'quote') sessionStorage.setItem('cpq:industry', techIndustry());
+        // 行业必须跟着走（与技术工艺路径复用同一个 techIndustry()）：工作台第 1 步的必填
+        // 门禁、④产品技术参数换源、候选匹配源都按它算——漏带就等于让包装询盘按半导体口径走。
+        // 配置/规则与行业模板无关，上面刻意只挂在报价分支里，不给后续建单塞假行业。
       } catch (e) {}
       const ruleKind = intent === 'rule' ? getRuleKind() : '';
       const ruleMeta = RULE_KIND_META[ruleKind] || null;
@@ -2508,6 +3168,8 @@
     }
 
     function goToAssistant(intent, requirement, files) {
+      if (intent === 'quote' && (homeParsing || quoteUploadError)) { alert(quoteUploadError || '附件保存中，请稍候'); return; }
+      if (intent === 'quote') sessionStorage.setItem('cpq:quoteFileRefs', JSON.stringify(files && files.length ? pickedQuoteRefs : []));
       const page = PAGES[intent];
       if (!page) { alert('「' + MODES[intent].tag + '」页面正在开发中，敬请期待。'); return; }
       try {
@@ -2525,22 +3187,177 @@
         sessionStorage.setItem('cpq:fileContents',
           JSON.stringify((files && files.length) ? pickedContents : []));
       } catch (e) {}
-      window.location.href = page;
+      // 行业还要带上 URL：storage 管刷新/回退，URL 管首次进入（技术工艺路径早就是这么做的，
+      // 否则这里选的行业到了需求页会静默变回默认值）。配置/规则页与行业模板无关，不带。
+      window.location.href = (intent === 'quote')
+        ? page + '?industry=' + encodeURIComponent(techIndustry())
+        : page;
     }
 
+    /* 新 Spec packaging-quote-workspace-render-routing：先建实例再跳专属页面，
+       匹配/改参数/出价只在实例页执行，不进入六步精准 Agent。 */
+    async function submitQuickQuoteRequirement(text) {
+      if (homeParsing || quoteUploadError) { alert(quoteUploadError || '附件保存中，请稍候'); return null; }
+      if (quickQuoteCreating) return null;
+      const panel = quickQuotePanelApi();
+      const raw = String(text || '');
+      if (!panel) {
+        alert('快速报价面板未加载（quick-quote-panel.js 没取到），请刷新页面后重试。');
+        return null;
+      }
+      setActiveQuoteMode('quick');
+      quickQuoteStatus('正在建快速报价实例…');
+      let opened = null;
+      quickQuoteCreating = true;
+      try {
+        // 首页提交是新项目，不复用前一次点击卡片残留的实例身份。
+        panel.workspaceState.quick_quote_session_id = '';
+        opened = await panel.openQuickQuoteSession({
+          industry: techIndustry(), quoteMode: 'quick',
+          title: raw.slice(0, 40) || '快速报价',
+        });
+      } catch (exc) {
+        quickQuoteStatus('建快速报价实例失败：' + ((exc && exc.message) || exc), true);
+        alert('建快速报价实例失败：' + ((exc && exc.message) || exc));
+        return null;
+      } finally {
+        quickQuoteCreating = false;
+      }
+      const sid = (opened && opened.quick_quote_session_id) || panel.quickQuoteSessionId();
+      if (!sid || (opened && opened.ok === false)) {
+        quickQuoteStatus((opened && opened.error) || '建快速报价实例失败。', true);
+        alert((opened && opened.error) || '建快速报价实例失败。');
+        return opened;
+      }
+      rememberQuickQuoteSession(sid);
+      if (pickedQuoteRefs.length) {
+        try {
+          await window.cpqAuth.api('/wf/quote-files', {method:'POST',body:{bind:true,session_id:sid,refs:pickedQuoteRefs}});
+          sessionStorage.removeItem('cpq:quoteFileRefs');
+        } catch (e) { alert('附件绑定失败：'+e.message); return null; }
+      }
+      try { sessionStorage.setItem('cpq:quickRequirement:' + sid, raw); } catch (e) {}
+      navigateQuickQuoteWorkspace(sid);
+      return opened;
+    }
+    /* 卡片以服务端 quote_mode 为准，快速跳实例页，精准走原有工作台。 */
+    async function openQuickQuoteCard(sessionId) {
+      const id = String(sessionId || '');
+      if (!id) return null;
+      const panel = quickQuotePanelApi();
+      let state = null;
+      if (panel && typeof panel.openQuickQuoteWorkspace === 'function') {
+        try { state = await panel.openQuickQuoteWorkspace(id); } catch (exc) { state = null; }
+        if (state && state.ok !== false && String(state.quote_mode || '') === 'quick') {
+          rememberQuickQuoteSession(id);
+          setActiveQuoteMode('quick');
+          navigateQuickQuoteWorkspace(id);
+          return state;
+        }
+      }
+      if (quickQuoteKnownIds().indexOf(id) !== -1) {
+        alert((state && state.error) || '快速报价读取失败，请重试。');
+        return null;
+      }
+      try { sessionStorage.setItem(OPEN_KEYS.quote, id); } catch (e) {}
+      window.location.href = encodeURI(PAGES.quote);
+      return null;
+    }
+    function navigateQuickQuoteWorkspace(id) {
+      const url = new URL(window.location.href);
+      url.search = '';
+      url.searchParams.set('workspace', 'quick');
+      url.searchParams.set('session', String(id));
+      window.location.href = url.href;
+    }
+    async function initQuickQuoteWorkspacePage() {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('workspace') !== 'quick') return;
+      document.body.classList.add('quick-workspace-page');
+      document.title = '快速报价工作区';
+      const box = quickQuoteWorkspaceBox();
+      box.hidden = false;
+      const industry = document.getElementById('techIndustry');
+      if (industry) industry.value = 'packaging';
+      setActiveQuoteMode('quick');
+      const id = params.get('session');
+      const panel = quickQuotePanelApi();
+      const back = document.createElement('a');
+      back.href = window.location.pathname;
+      back.textContent = '← 返回报价清单';
+      box.prepend(back);
+      const input = document.createElement('textarea');
+      input.className = 'unified-textarea';
+      input.placeholder = '输入包装需求，点击匹配案例';
+      input.setAttribute('aria-label', '快速报价需求');
+      box.insertBefore(input, document.getElementById('qqWorkspaceBody'));
+      // 既有命令从首页 textarea 读取；专属页面使用自己的需求框。
+      input.addEventListener('input', () => { if (textarea) textarea.value = input.value; });
+      input.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' && !event.shiftKey) {
+          event.preventDefault(); runQuickQuoteWorkspaceCommand('match');
+        }
+      });
+      const parseHost = document.createElement('div');
+      box.insertBefore(parseHost, document.getElementById('qqWorkspaceBody'));
+      if (panel) parseHost.appendChild(panel.renderParseEntry(null, {
+        onParsed: async (result) => {
+          quickQuoteExtractView = {inputs: result.inputs || {}, evidence: []};
+          input.value = '';
+          if (textarea) textarea.value = '';
+          const out = await panel.matchQuickQuoteCases(result.inputs || {});
+          quickQuoteStatus(out && out.ok === false ? (out.error || '匹配失败') : '已按图纸字段匹配案例。', !!(out && out.ok === false));
+          syncQuickQuoteWorkflowState(); renderQuickQuoteWorkspace();
+        }
+      }));
+      const load = async () => {
+        box.querySelectorAll('button,input,textarea').forEach(el => { el.disabled = true; });
+        try {
+          if (!id || !panel) throw new Error('缺少实例或快速报价组件');
+          const state = await panel.openQuickQuoteWorkspace(id);
+          if (!state || state.ok === false || state.quote_mode !== 'quick') throw new Error((state || {}).error || '不是可读取的快速报价实例');
+          rememberQuickQuoteSession(id);
+          let raw = '';
+          try { raw = sessionStorage.getItem('cpq:quickRequirement:' + id) || ''; } catch (e) {}
+          input.value = raw;
+          if (textarea) textarea.value = raw;
+          quickQuoteExtractView = {inputs: state.inputs || {}, evidence: []};
+          if (raw && !(state.match || {}).candidates && !state.baseline) {
+            quickQuoteExtractView = structuredQuickQuoteInputs(raw);
+            const result = await panel.matchQuickQuoteCases(quickQuoteExtractView.inputs || {});
+            if (result && result.ok === false) throw new Error(result.error || '匹配失败');
+          }
+          syncQuickQuoteWorkflowState();
+          renderQuickQuoteWorkspace();
+          input.disabled = false;
+          const library = document.getElementById('qqOpenCaseLibrary');
+          if (library) library.disabled = false;
+          parseHost.querySelectorAll('button,input').forEach(el => { el.disabled = false; });
+          quickQuoteStatus('已读取快速报价实例：' + id);
+        } catch (e) { quickQuoteStatus('读取失败：' + e.message + '。请重试，不会创建新实例。', true); }
+        finally { retry.disabled = false; }
+      };
+      const retry = document.createElement('button');
+      retry.type = 'button'; retry.className = 'qq-ws-btn'; retry.textContent = '重新读取';
+      retry.addEventListener('click', load); box.prepend(retry);
+      const sessionButton = document.getElementById('qqWorkspaceSession');
+      if (sessionButton) sessionButton.hidden = true;
+      await load();
+    }
+    document.addEventListener('DOMContentLoaded', initQuickQuoteWorkspacePage);
     async function submitRequirement() {
       const text = (textarea && textarea.value.trim()) || '';
       if (!text && !pickedFiles.length) { if (textarea) textarea.focus(); return; }
       if (homeParsing) { alert('附件正在解析中，请稍候…'); return; }
-      // 路由 = 当前选中的助手标签，不再做对话意图识别跳转
-      requestNavigate(currentMode, text); // 先弹项目信息确认框（附件用全局 pickedFiles）
+      // 唯一的提交分流（Spec §3）：报价 + 快速留在首页快速工作区，其余走既有路径。
+      await routeQuoteSubmission(currentMode, text);   // 精准/配置/规则/技术仍是先弹项目信息确认框
     }
     if (sendBtn) sendBtn.addEventListener('click', submitRequirement);
     if (textarea) textarea.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submitRequirement(); }
     });
     // 「新建…」按钮 = 先弹项目信息确认框，确认后再进入当前模式的空白单
-    if (newQuoteBtn) newQuoteBtn.addEventListener('click', () => requestNavigate(currentMode, ''));
+    if (newQuoteBtn) newQuoteBtn.addEventListener('click', () => routeQuoteSubmission(currentMode, ''));
 
     /* ===== 已有报价单查询（客户名 / 创建人 / 标题 / 单号）+ 我的/全部 切换 ===== */
     const searchInput = document.querySelector('.search-input');
@@ -2569,8 +3386,13 @@
     }
 
     if (searchBtn) searchBtn.addEventListener('click', applyFilter);
+    let projectSearchTimer;
     if (searchInput) {
-      searchInput.addEventListener('input', applyFilter);
+      searchInput.addEventListener('input', () => {
+        clearTimeout(projectSearchTimer);
+        if(currentMode==='tech') projectSearchTimer=setTimeout(applyFilter,200);
+        else applyFilter();
+      });
       searchInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); applyFilter(); } });
     }
     // 技术工艺「全部项目」的「包含已归档」开关（## 139）：勾选 / 取消都重新拉一次
@@ -2632,18 +3454,25 @@
       box.innerHTML = '<div class="hist-empty">加载中…</div>';
       const sessions = [];
       let anyOk = false;
+      const failures = [];
       await Promise.all(HIST_SOURCES.map(async src => {
         try {
-          const r = await cpqAuthFetch(src.base + '/api/sessions').then(r => r.json());
+          const r = await homeBoundedRequest(signal => cpqAuthFetch(src.base + '/api/sessions', { signal })
+            .then(response => { if (!response.ok) throw new Error('历史读取失败：' + response.status); return response.json(); }));
           anyOk = true;
           (r.sessions || []).forEach(s => sessions.push(Object.assign({}, s, { _src: src })));
-        } catch (e) {}
+        } catch (e) { failures.push(e.message || '历史读取失败'); }
       }));
       if (!anyOk) {
         box.innerHTML = '<div class="hist-empty">无法连接助手服务，暂时读不到历史。<br>请先启动 cpq_suite_server.py。</div>';
         return;
       }
       if (!sessions.length) {
+        if (failures.length) {
+          box.innerHTML = '<div class="hist-empty">部分历史未读取成功：' + escH(failures[0])
+            + '。<br><button class="icon-btn" onclick="loadHistoryList()">重试</button></div>';
+          return;
+        }
         box.innerHTML = '<div class="hist-empty">还没有历史记录。<br>完成一次对话后会自动保存在这里。</div>';
         return;
       }
@@ -2660,7 +3489,7 @@
         const stepName = s._src.agent === 'quote' ? (STEP_NAMES[(s.step || 1) - 1] || '') : '';
         item.querySelector('.h-chip').textContent = s._src.label + '助手' + (stepName ? '·步骤' + (s.step || 1) + '·' + stepName : '');
         item.querySelector('.h-meta span:last-child').textContent =
-          (s.updated ? s.updated.replace('T', ' ').slice(5, 16) : '') + ' · ' + (s.turns || 0) + ' 轮';
+          (s.updated ? s.updated.replace('T', ' ').slice(5, 16) : '') + ' · ' + (s.turns == null ? '—' : s.turns || 0) + ' 轮';
         item.onclick = (e) => { if (!e.target.closest('.h-del')) openSession(s._src, s.id); };
         item.querySelector('.h-del').onclick = (e) => { e.stopPropagation(); deleteSession(s._src, s.id, s.title); };
         box.appendChild(item);
@@ -2669,7 +3498,15 @@
     // 首页打开历史 = 跳到对应助手页面并自动载入该会话
     function openSession(src, id) {
       try { sessionStorage.setItem(src.key, id); } catch (e) {}
-      window.location.href = encodeURI(src.page);
+      window.location.href = encodeURI(pageWithSession(src.page, id));
+    }
+    /* 打开一张卡片/一条历史时，把会话身份**显式带进 URL**（Spec
+       `e2e-quote-session-and-completion-closure.md` §2.1）：刷新、复制链接、换标签页都要能
+       回到同一个业务实例。sessionStorage 仍然写（兼容老路径），但不再是唯一身份来源。 */
+    function pageWithSession(page, sessionId) {
+      if (!sessionId) return page;
+      if (page === '确认需求解析结果.html') return page + '?session_id=' + encodeURIComponent(sessionId);
+      return page;
     }
     async function deleteSession(src, id, title) {
       if (!confirm('删除历史记录「' + (title || id) + '」？此操作不可恢复。')) return;

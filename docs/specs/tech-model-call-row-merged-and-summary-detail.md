@@ -1,6 +1,7 @@
 # 模型调用行：一次调用一行（返回补写回原行）+ 明细改「短摘要」 Spec
 
-状态：TDD Red，等待 DeepSeek 实现。
+状态：Spec + 红测（已实现）（「一次调用一行 + 后端短摘要」已落地；折叠「详情」块 `oc-process-detail` 的交互被 `## 133`/`## 226` 两批过程行口径取代、前端已不再渲染，红测按「测试侧待处置」改成锚定它的缺席，见 changelog `## 329`）
+红测：`tests/test_tech_model_call_row_merged_and_summary_detail_red.py`
 
 ## 用户口径
 

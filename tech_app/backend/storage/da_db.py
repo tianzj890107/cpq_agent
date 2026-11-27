@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import threading
 from pathlib import Path
@@ -27,6 +28,70 @@ SCHEMA_VERSION = "2"
 _ADDED_COLUMNS: tuple[tuple[str, str, str], ...] = (
     # v2: 需求单记录选用的行业模板(半导体/电池/电器)。
     ("src_requirement", "industry", "TEXT NOT NULL DEFAULT 'semiconductor'"),
+    # 包装第 3 批: 行业主体表补行业键(空/NULL = 通用, 三行业默认行为不变)。
+    # 与 cpq_kb._ADDED_COLUMNS 一一对应, 两侧老库补列口径必须一致。
+    ("kb_component", "industry", "TEXT"),
+    ("kb_standard_part", "industry", "TEXT"),
+    ("kb_equipment_class", "industry", "TEXT"),
+    ("kb_equipment", "industry", "TEXT"),
+    ("kb_process_step", "industry", "TEXT"),
+    ("kb_process_route", "industry", "TEXT"),
+    ("kb_inspection_item", "industry", "TEXT"),
+    ("kb_material", "industry", "TEXT"),
+    ("kb_supplier", "industry", "TEXT"),
+    ("kb_cost_rate", "industry", "TEXT"),
+    ("kb_cost_factor", "industry", "TEXT"),
+    # 费率库另补最低收费(包装费率的最低收费门槛)。
+    ("kb_cost_rate", "minimum_charge", "REAL"),
+    # 包装 2.3 成本记录留痕(Spec packaging-cost-finance-access.md §2.3):
+    # 谁算的这一版成本;老库上 CREATE TABLE IF NOT EXISTS 不补列,不补就写不进去也读不回来。
+    ("wip_packaging_cost_estimate", "computed_by", "TEXT"),
+    ("wip_packaging_cost_estimate", "computed_by_role", "TEXT"),
+    # 包装 BOM 行必须认自己的盒型(Spec packaging-bom-box-type-provenance.md §2.1):
+    # 老库上 CREATE TABLE IF NOT EXISTS 不补列,不补就写不进去也读不回来。
+    ("wip_packaging_bom_item", "box_type_code", "TEXT"),
+    # 成本单要"算时记下"输入版本(Spec packaging-cost-input-version-pinning.md §2.1):
+    # 老库上 CREATE TABLE IF NOT EXISTS 不补列,不补就存不下也读不回。
+    ("wip_packaging_cost_estimate", "source_versions_json", "TEXT"),
+    # 工艺路线要"排产时照的那一版 BOM"（Spec packaging-route-bom-version-pinning.md §2.1）：
+    # 老库上 CREATE TABLE IF NOT EXISTS 不补列，不补就存不下也读不回。
+    ("wip_packaging_process_route", "source_versions_json", "TEXT"),
+    ("wip_packaging_process_route_version", "source_versions_json", "TEXT"),
+    # 成本单要"算时记下"包材绑定那一份账（Spec `packaging-cost-content-binding-replay.md` §C1）：
+    # 老库上 CREATE TABLE IF NOT EXISTS 不补列，不补就存不下也读不回（读侧只能回放这一份）。
+    ("wip_packaging_cost_estimate", "content_binding_json", "TEXT"),
+    # 明细行要"算时记下"这一行用了哪几个默认值（Spec `packaging-cost-assumption-disclosure.md` §C1）：
+    # 老库上 CREATE TABLE IF NOT EXISTS 不补列，不补就存不下也读不回。
+    ("wip_packaging_cost_item", "assumptions_json", "TEXT"),
+)
+
+# 上线闭环第 2 批: 9 张包装扩展表补「数据来源分层」列(demo/workbook/dwg_confirmed/
+# unknown, Spec §3)。老库上 CREATE TABLE IF NOT EXISTS 不补列, 不补就会写不进去。
+# 表名清单与 cpq_kb 的 9 张包装表同集合、同顺序; 两侧补列口径必须一致。
+_PACKAGING_PROVENANCE_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("source_type", "TEXT NOT NULL DEFAULT 'unknown'"),
+    ("source_ref", "TEXT"),
+    ("source_sha256", "TEXT"),
+    ("parser_version", "TEXT"),
+    ("confirmed_by", "TEXT"),
+    ("confirmed_at", "TEXT"),
+)
+_PACKAGING_PROVENANCE_TABLES: tuple[str, ...] = (
+    "kb_packaging_box_type",
+    "kb_packaging_part_template",
+    "kb_packaging_process_template",
+    "kb_packaging_insert_accessory",
+    "kb_packaging_cost_formula",
+    "kb_packaging_logistics_rule",
+    "kb_packaging_match_weight",
+    "kb_packaging_cost_content",
+    "kb_packaging_tooling_rule",
+)
+
+_ADDED_COLUMNS: tuple[tuple[str, str, str], ...] = _ADDED_COLUMNS + tuple(
+    (table, column, definition)
+    for table in _PACKAGING_PROVENANCE_TABLES
+    for column, definition in _PACKAGING_PROVENANCE_COLUMNS
 )
 
 _local = threading.local()
@@ -103,6 +168,7 @@ def init_db(path: Optional[Path] = None, *, force: bool = False) -> Path:
         try:
             conn.executescript(ddl)
             _add_missing_columns(conn)
+            _upgrade_requirement_industry_check(conn)
             conn.execute(
                 "INSERT INTO schema_meta(key, value, updated_at) VALUES('schema_version', ?, ?) "
                 "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
@@ -137,6 +203,56 @@ def _add_missing_columns(conn: sqlite3.Connection) -> list[str]:
     return added
 
 
+def _upgrade_requirement_industry_check(conn: sqlite3.Connection) -> bool:
+    """给已建的库放开 src_requirement.industry 的 CHECK（把 packaging 列进白名单）。
+
+    SQLite 不能直接改 CHECK，只能按官方 ALTER TABLE 步骤重建表：建新表 → 整表拷贝 →
+    删旧表 → 换名。整段在同一个显式事务里，失败即回滚，不会留下半张表；已经迁过
+    （建表语句里已含 packaging）直接跳过，所以重复执行无副作用。迁移期间临时关闭
+    外键，避免 DROP 旧表时把 src_requirement_field 的子行级联删掉；数据一行不改写。
+    """
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='src_requirement'"
+    ).fetchone()
+    if not row or not row[0]:
+        return False
+    if "'packaging'" in row[0]:
+        return False
+    ddl = SCHEMA_FILE.read_text(encoding="utf-8")
+    m = re.search(r"CREATE TABLE IF NOT EXISTS\s+src_requirement\s*\(.*?\n\)\s*;", ddl, re.S)
+    if not m:
+        return False
+    new_ddl = re.sub(r"CREATE TABLE IF NOT EXISTS\s+src_requirement",
+                     "CREATE TABLE src_requirement__new", m.group(0), count=1)
+    columns = [r["name"] for r in conn.execute("PRAGMA table_info(src_requirement)")]
+    if not columns:
+        return False
+    collist = ", ".join(columns)
+    isolation = conn.isolation_level
+    conn.isolation_level = None
+    try:
+        conn.execute("PRAGMA foreign_keys = OFF")
+        conn.execute("BEGIN")
+        try:
+            conn.execute(new_ddl)
+            conn.execute(
+                f"INSERT INTO src_requirement__new ({collist})"
+                f" SELECT {collist} FROM src_requirement")
+            conn.execute("DROP TABLE src_requirement")
+            conn.execute("ALTER TABLE src_requirement__new RENAME TO src_requirement")
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS ix_requirement_project"
+                " ON src_requirement(project_id, status)")
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+    finally:
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.isolation_level = isolation
+    return True
+
+
 def table_names(conn: Optional[sqlite3.Connection] = None) -> list[str]:
     c = conn or get_conn()
     rows = c.execute(
@@ -156,6 +272,10 @@ def query(sql: str, params: Sequence[Any] = (), *, conn: Optional[sqlite3.Connec
 def query_one(sql: str, params: Sequence[Any] = (), *, conn: Optional[sqlite3.Connection] = None) -> Optional[dict]:
     rows = query(sql, params, conn=conn)
     return rows[0] if rows else None
+
+
+# 读全量结果集的别名：与 query 同一实现，供"一次取多行"的调用方按语义取名。
+query_all = query
 
 
 def execute(sql: str, params: Sequence[Any] = (), *, conn: Optional[sqlite3.Connection] = None) -> sqlite3.Cursor:

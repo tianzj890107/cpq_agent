@@ -32,9 +32,9 @@ def _text(value: Any) -> str:
     return str(value or "").strip()
 
 
-def _stage_row(code: str) -> Optional[dict]:
+def _stage_row(code: str, industry: str = '') -> Optional[dict]:
     key = _text(code)
-    for row in workflow_stages.STAGES:
+    for row in workflow_stages.for_industry(industry):
         if row["sub"] == key:
             return row
     return None
@@ -69,12 +69,14 @@ def normalize_role(label: str) -> str:
     return name if name in getattr(auth, "ROLES", ()) else ""
 
 
-def _stage_block(code: str) -> Dict[str, Any]:
-    row = _stage_row(code)
+def _stage_block(code: str, industry: str = '') -> Dict[str, Any]:
+    row = _stage_row(code,industry)
     if not row:
         return {"code": _text(code), "index": 0, "total": STAGE_TOTAL, "title": "", "phase": 0}
-    return {"code": row["sub"], "index": _STAGE_INDEX.get(row["sub"], 0),
-            "total": STAGE_TOTAL, "title": row["sub_title"], "phase": int(row["phase"])}
+    definitions=workflow_stages.for_industry(industry)
+    index=next((i for i,r in enumerate(definitions,1) if r['sub']==row['sub']),0)
+    return {"code": row["sub"], "display_code":row.get('display_sub',row['sub']), "index": index,
+            "total": len(definitions), "title": row["sub_title"], "phase": int(row["phase"])}
 
 
 def _stage_url(project_id: str, row: dict) -> str:
@@ -84,8 +86,8 @@ def _stage_url(project_id: str, row: dict) -> str:
     return (_text(row.get("page")) or "index.html") + "?" + "&".join(params)
 
 
-def _primary_action(project_id: str, code: str, next_action: Optional[dict]) -> Optional[dict]:
-    row = _stage_row(code)
+def _primary_action(project_id: str, code: str, next_action: Optional[dict], industry: str = '') -> Optional[dict]:
+    row = _stage_row(code,industry)
     if not row:
         return None
     return {"id": "open-stage",
@@ -171,6 +173,56 @@ def business_case_id(project_id: str) -> str:
         return ""
 
 
+def packaging_progress(project_id: str) -> Dict[str, Any]:
+    """包装下游事实与需求单待办分开显示；不反写 1.1 的正式流程状态。"""
+    try:
+        requirement = store.load_requirement(project_id) or {}
+        data = requirement.get("data") if isinstance(requirement.get("data"), dict) else {}
+        if _text(data.get("industry") or requirement.get("industry")) != "packaging":
+            return {}
+    except Exception:  # noqa: BLE001
+        return {"read_error": "requirement_unavailable", "completed": []}
+    facts: Dict[str, Any] = {"completed": [], "cost_gap_count": 0, "read_error": ""}
+    try:
+        from .packaging_drawing_flow import persistence
+        flow = persistence.load_flow(project_id) or {}
+        steps = flow.get("steps") if isinstance(flow.get("steps"), list) else []
+        if steps and all(_text(row.get("status")) in ("completed", "skipped")
+                         for row in steps if isinstance(row, dict)):
+            facts["completed"].append("图纸解析")
+        from ..storage import da_repo
+        req_no = _text(requirement.get("requirement_no"))
+        match = da_repo.load_box_match(project_id, req_no) or {}
+        if _text(match.get("decision")) == "confirmed":
+            facts["completed"].append("盒型确认")
+        from . import packaging_bom, packaging_route, packaging_cost
+        if packaging_bom.load_bom(project_id, req_no).get("built"):
+            facts["completed"].append("BOM 已生成")
+        if _text(packaging_route.load_route(project_id, req_no).get("status")) == "confirmed":
+            facts["completed"].append("工艺已确认")
+        cost = packaging_cost.load_cost(project_id, req_no)
+        if cost.get("built"):
+            facts["completed"].append("成本已试算")
+            facts["cost_gap_count"] = len(cost.get("gaps") or [])
+    except Exception as exc:  # noqa: BLE001 - 进度缺失必须显式披露，不改主卡片
+        facts["read_error"] = type(exc).__name__
+    return facts
+
+
+def project_list_identity(meta: dict, requirement: Any, events: Any) -> dict:
+    """项目名与附件名分开；轮次只计持久化用户消息，不计任务进度。"""
+    out = dict(meta)
+    req = requirement if isinstance(requirement, dict) else {}
+    data = req.get("data") if isinstance(req.get("data"), dict) else {}
+    out["project_name"] = (_text(meta.get("project_name")) or _text(data.get("project_name"))
+                           or _text(data.get("title")) or _text(req.get("title"))
+                           or _text(meta.get("device_name")) or _text(meta.get("source_filename")))
+    out["turns"] = (sum(1 for row in events if isinstance(row, dict)
+                        and row.get("kind") == "user" and _text(row.get("text")))
+                    if isinstance(events, list) else None)
+    return out
+
+
 def build_card(project_id: str, meta: Optional[dict] = None, user: Optional[dict] = None) -> Dict[str, Any]:
     """一张首页卡片；投影读不动时降级为空阶段，绝不抛。"""
     meta = meta if isinstance(meta, dict) else (store.load_meta(project_id) or {})
@@ -188,12 +240,13 @@ def build_card(project_id: str, meta: Optional[dict] = None, user: Optional[dict
     return {
         "owner": _text(meta.get("owner")),
         "owner_display_name": _text(meta.get("owner_display_name")) or _text(meta.get("owner")),
-        "stage": _stage_block(code),
+        "stage": _stage_block(code,projection.get('industry') or meta.get('industry') or ''),
         "waiting_for": _waiting_for(project_id, next_action),
         "last_event": _last_event(project_id, meta),
         "anomaly": _anomaly(project_id, projection, stages_rows),
         "business_case_id": business_case_id(project_id),
-        "primary_action": _primary_action(project_id, code, next_action),
+        "packaging_progress": packaging_progress(project_id),
+        "primary_action": _primary_action(project_id, code, next_action,projection.get('industry') or meta.get('industry') or ''),
     }
 
 

@@ -12,7 +12,7 @@ const __techEmbedMode__ = new URLSearchParams(location.search).get('embed') === 
  * 长得不一样只会让人以为算法也不一样。
  */
 const aiPid = TechProjectContext.bind().project;
-// 本步只剩三个环节：成本测算搬去了 4 成本测算（财务经理的步骤）。
+// 本步只剩三个环节：成本测算搬去了 4 成本测算（报价人员的步骤）。
 // 整合参数（报价必填项的补全与最终确认）留在本步的「参数推荐」里 ——
 // 工艺经理在这里交的是**工艺、参数与用量**，成本的数字不由他给。
 const AI_TABS = { drawings: '整合图纸', params: '参数推荐', process: '组装工艺' };
@@ -34,6 +34,8 @@ let aiData = null;          // 后端 payload：plan / status / *_validation / *
 // 2.1 的零件与它们的单件成本单独放：aiData 会被每次任务结果和 PUT 响应整体替换，
 // 混在一起的话零件清单会在第一次生成之后凭空消失。
 let aiParts = [];
+let aiIndustry = '';
+let aiBusinessParts = null;
 let aiTab = 'drawings';
 let aiBusy = false;
 // deferred 长任务（runIntegration / integrationStep）自己的并发闸门：启动即回执，
@@ -45,19 +47,21 @@ const $ai = id => document.getElementById(id);
 const aiUrl = (suffix = '') => `/api/projects/${encodeURIComponent(aiPid)}/integration${suffix}`;
 const aiAttr = value => esc(value).replace(/"/g, '&quot;');
 const aiMoney = value => value == null ? '—'
-  : Number(value).toLocaleString('zh-CN', { maximumFractionDigits: 2 });
+  : Number(value).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const aiSleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const aiPlan = () => aiData?.plan || {};
 // 两个「这一步做到哪了」的共享判定：左侧动作的可见性 / role 都由它们推导，
 // 不许各处各写一份（写散了就会出现「参数已经生成、按钮却还是生成」这类漂移）。
 const aiHasParams = () => Boolean(aiData?.status?.has_params);
-const aiHasProcess = () => Boolean(aiData?.status?.has_process);
+const aiHasProcess = () => Boolean(aiData?.status?.has_process)
+  && (aiIndustry !== 'packaging' || aiBusinessParts?.workspace?.assembly_steps?.length > 0
+      || aiBusinessParts?.workspace?.assembly_result_state === 'succeeded');
 
 /* 页签切换 + 重渲染。原先它只在 aiRegisterTechBoardActions 的闭包里用 const 声明，
    而「确认图纸并进入参数推荐」「确认并进入下一页签」这两个收口函数定义在外层，
    调用它当场就是 ReferenceError「aiSetTab is not defined」。切页签是这一页的基础
    设施，挂在模块作用域，视图注册与业务函数共用同一个。 */
-function aiSetTab(name) { aiTab = name; aiRender(); }
+function aiSetTab(name) { aiTab = aiIndustry==='packaging' && name==='drawings'?'params':name; aiRender(); }
 
 /* 同一处病灶的另外两个助手：「确认图纸并进入参数推荐」在闭包外调用 aiAnalyzed()，
    留在闭包里同样一跑就 ReferenceError。它们只读看板手里那份 payload，不额外发请求。 */
@@ -65,6 +69,7 @@ function aiStatusState() {
   return (aiData && aiData.status) || {};
 }
 function aiAnalyzed() {
+  if(aiIndustry==='packaging')return Boolean(aiBusinessParts?.workspace?.status?.['3.1']?.completed && aiHasProcess());
   const state = aiStatusState();
   return Boolean(state.has_params && state.has_process);
 }
@@ -227,15 +232,32 @@ function aiProcessCard(title) {
     toolDetailBox(parent).append(row);
     if (tone && parent.classList && parent.classList.add) parent.classList.add(`has-${tone}`);
   };
+  // 状态展示行（统计 / 覆盖率 / 汇总陈述，## 142 §C）：只认这四类**封闭句式**，
+  // 任务步骤行（检索工艺库 / 查询条件 / 命中 … / 正在调用模型…）一律不沾边。
+  const INFO_SENTENCE = (value) => {
+    const line = String(value == null ? '' : value).trim();
+    if (!line) return false;
+    if (/^共\s*\d+\s*(道|个|条|项|处|种)/.test(line)) return true;
+    if (/^参数\s*\d+\s*条[、,，]\s*连接\s*\d+\s*处[、,，]\s*BOM\s*\d+\s*行/i.test(line)) return true;
+    if (/已给出（必填\s*\d+\s*\/\s*\d+）/.test(line)) return true;
+    if (/仍缺[:：]/.test(line)) return true;
+    return false;
+  };
+  // 卡片是否已经收尾：只有收尾之后才把"没有显式状态"的行直接画成 ✓（## 142 §A）。
+  let settled = false;
   const rowFor = (text, tone) => {
+    // 行类型与终态（## 142 §A/§C）：状态展示行 · / info；卡片还在跑时其余行一律 ○，
+    // 收尾之后才 ✓。以前这里把每一行硬编码成 completed + ✓，所以卡片还在跑就已经满屏 ✓，
+    // done() 里的收尾翻转因此是死代码。
+    const info = INFO_SENTENCE(text);
     const row = document.createElement('div');
     row.className = `oc-process-step${tone ? ` ${tone}` : ''}`;
     row.setAttribute('data-agent-role', ROLE_ITEM);
-    row.setAttribute('data-state', 'completed');
+    row.setAttribute('data-state', info ? 'info' : settled ? 'completed' : 'running');
     const dot = document.createElement('span');
     dot.className = 'oc-process-dot';
     dot.setAttribute('data-agent-role', ROLE_ICON);
-    dot.textContent = '✓';
+    dot.textContent = info ? '·' : settled ? '✓' : '○';
     const label = document.createElement('span');
     label.className = 'oc-process-text';
     label.setAttribute('data-agent-role', ROLE_TITLE);
@@ -268,9 +290,10 @@ function aiProcessCard(title) {
       const state = card.querySelector('.oc-alabel-state');
       // 中断沿用进行中的蓝色 chip：同一张卡、同一个 chip 就地翻转，不新增第二行。
       const interrupted = ok === 'interrupted';
-      card.setAttribute('data-status', interrupted ? 'interrupted' : ok ? 'completed' : 'failed');
-      state.className = `oc-alabel-state ${interrupted ? 'is-interrupted' : ok ? 'is-succeeded' : 'is-failed'}`;
-      state.textContent = interrupted ? '⏸ 中断' : ok ? '✓ 已完成' : '⚠ 失败';
+      card.setAttribute('data-status', interrupted ? 'interrupted' : ok === 'partial' ? 'partial' : ok ? 'completed' : 'failed');
+      state.className = `oc-alabel-state ${interrupted ? 'is-interrupted' : ok === 'partial' ? 'is-partial' : ok ? 'is-succeeded' : 'is-failed'}`;
+      state.textContent = interrupted ? '⏸ 中断' : ok === 'partial' ? '部分完成' : ok ? '✓ 已完成' : '⚠ 失败';
+      settled = true;
       // 卡片收尾：仍是「进行中」的过程行（含折叠区里的结果行）一次性收成完成 ✓，
       // 界面上不再留圆圈。
       if (!interrupted && ok) {
@@ -320,6 +343,12 @@ function aiShowFailure(code, message, traceId) {
 
 /** 这一环节能不能开跑。返回空串表示可以，否则是拦下来的理由。 */
 function aiBlocker(tab) {
+  if(aiIndustry==='packaging') {
+    const board=aiBusinessParts?.workspace;
+    if(board?.scheme_ready===false)return '请先选择当前图纸方案';
+    if(tab==='process' && !(board?.parts || []).length)return '请先读取当前方案的业务零件';
+    return '';
+  }
   const state = aiData?.status || {};
   if (tab === 'params') return '';
   if (tab === 'process' && !state.has_params) return '请先完成「参数推荐」：组装工序要按整机 BOM 与连接关系来排。';
@@ -343,7 +372,7 @@ function aiPublishTask(name, extra) {
 // 已经发过同样事件时不再重复，失败时把真实原因原样带过去。
 let aiLastSettle = null;
 function aiRememberSettle(name, subject, extra) {
-  if (name !== 'task-completed' && name !== 'task-failed') return;
+  if (name !== 'task-completed' && name !== 'task-failed' && name !== 'task-partial') return;
   aiLastSettle = { event: name, subject: subject,
                    message: (extra && (extra.error || extra.message)) || '' };
 }
@@ -391,7 +420,7 @@ async function aiIntegrationStepInBackground(step, options) {
       aiSettleIfNeeded('task-failed', 'integrationStep',
         { message: (result.error && result.error.message) || '整合环节未完成，请查看右侧看板提示。' });
     } else {
-      aiSettleIfNeeded('task-completed', 'integrationStep');
+      aiSettleIfNeeded(result?.partial ? 'task-partial' : 'task-completed', 'integrationStep');
     }
   } catch (error) {
     aiSettleIfNeeded('task-failed', 'integrationStep',
@@ -412,6 +441,7 @@ async function aiPost(path, opts) {
   // 参数默认值同样不写成花括号字面量，避免静态提取在参数表处提前收尾。
   opts = opts || {};
   const { form, label, quantity, keepTab } = opts;
+  const operationProject=aiPid;
   if (aiBusy) return { ok: false, error: { code: 'busy', message: '已有任务在执行，请稍候。' } };
   const blocked = aiBlocker(path);
   if (blocked) { aiToast(blocked, true); return { ok: false, error: { code: 'blocked', message: blocked } }; }
@@ -430,15 +460,25 @@ async function aiPost(path, opts) {
     aiPublishTask('task-progress', { taskId: taskId, label: title, status: 'running',
                                      progress: `${title}已提交，正在生成…` });
     aiData = await aiPollTask(taskId, card, title);
+    if(typeof aiIndustry!=='undefined' && aiIndustry==='packaging')await aiRefreshPackagingWorkspace();
     aiEditing[path] = false;
-    card.done(true);
-    aiStatus(`${title}已完成`);
-    aiPublishTask('task-completed', { taskId: taskId, label: title, status: 'succeeded' });
+    const partial = aiData?.task_status==='partial'
+      || (aiIndustry==='packaging' && path==='process' && aiBusinessParts?.workspace?.assembly_result_state==='partial');
+    card.done(partial ? 'partial' : true);
+    if(partial)card.log([path==='name-associations' ? '语义模型不可用，已保留规则关联与未匹配项；请查看工作区缺口。'
+      : aiData?.assembly_attempt?.retained_previous ? '本次未生成可用新工序，已保留上次结果；请查看工作区未采用原因。'
+      : aiData?.assembly_attempt?.generated_step_count===0 ? '本次未生成可用组装工序，请查看工作区的未采用原因与连接待补项。'
+      : '连接依据尚未齐全，已保留有效推荐；请查看工作区缺口，可重新生成。']);
+    aiStatus(partial ? `${title}部分完成，连接依据待补` : `${title}已完成`);
+    aiPublishTask(partial ? 'task-partial' : 'task-completed', { taskId: taskId, label: title, status: partial ? 'partial' : 'succeeded' });
     if (!keepTab) aiTab = path;
     aiRender();
-    return { ok: true };
+    return { ok: true, partial };
   } catch (error) {
     const message = error.message || `${title}失败`;
+    if(aiIndustry==='packaging' && aiPid===operationProject){
+      try{await aiRefreshPackagingWorkspace();aiRender();}catch(refreshError){ /* 原始任务错误仍由下方卡片报告。 */ }
+    }
     const interrupted = aiTaskInterrupted(error);
     card.done(interrupted ? 'interrupted' : false, message);
     aiStatus(interrupted ? `${title}已中断：${message}` : `${title}失败：${message}`, !interrupted);
@@ -517,6 +557,15 @@ async function aiPut(path, payload, message) {
 function aiRenderActions() {
   const host = $ai('aiActions');
   if (!host) return;
+  if (aiIndustry === 'packaging') {
+    host.innerHTML=aiTab==='params'
+      ? '<button class="inline-action" type="button" id="aiPackagingNext">进入组装工艺</button>'
+      : `<button class="inline-action" type="button" id="aiPackagingGenerate" ${aiBusy?'disabled':''}>生成新增组装工艺</button><button class="inline-action" type="button" id="aiPackagingAdopt" ${aiBusy||!aiHasProcess()?'disabled':''}>采用组装工艺</button>`;
+    const next=$ai('aiPackagingNext');if(next)next.onclick=()=>aiTab==='drawings'?aiConfirmDrawingsAndNext():aiConfirmParamsAndNext();
+    const gen=$ai('aiPackagingGenerate');if(gen)gen.onclick=()=>aiGenerate('process');
+    const adopt=$ai('aiPackagingAdopt');if(adopt)adopt.onclick=()=>aiConfirmStep('process');
+    return;
+  }
   if (aiTab === 'drawings') {
     host.innerHTML = `<button type="button" class="inline-action" id="aiUploadBtn">上传整合图纸</button>`
       + `<span class="ai-hint">装配图 / 爆炸图 / 接线图都可以，支持多选。它们会作为参数推荐与组装工艺的视觉输入。</span>`;
@@ -527,7 +576,7 @@ function aiRenderActions() {
   // 参数推荐这一环节也要有人按下确认：整机参数、连接关系与 BOM 是后面工艺与成本的输入，
   // 没人点过头就往下走，错的口径会一路带到报价。
   // 参数推荐与组装工艺各有一个确认键。组装工艺那个是闸门：确认之后才允许把任务
-  // 推给财务经理去 4 成本测算 —— 工序和用量没定稿，算出来的成本没有意义。
+  // 推给报价人员去 4 成本测算 —— 工序和用量没定稿，算出来的成本没有意义。
   const confirmBtn = aiTab === 'params'
     ? `<button type="button" class="inline-action" id="aiParamsConfirm" ${!has || aiBusy ? 'disabled' : ''}>`
       + `${aiData?.status?.params_confirmed ? '重新确认' : '确认参数推荐'}</button>`
@@ -535,8 +584,8 @@ function aiRenderActions() {
     ? `<button type="button" class="inline-action" id="aiProcessConfirm" ${!has || aiBusy ? 'disabled' : ''}>`
       + `${aiData?.status?.process_confirmed ? '重新确认' : '确认组装工艺'}</button>`
       + `<span class="ai-hint">${aiData?.status?.process_confirmed
-          ? '已确认，可以在左边把任务发给财务经理做成本测算。'
-          : '确认后才能把任务推给财务经理 —— 工序与用量定稿了，成本才算得准。'}</span>`
+          ? '已确认，可以在左边把任务发给报价人员做成本测算。'
+          : '确认后才能把任务推给报价人员 —— 工序与用量定稿了，成本才算得准。'}</span>`
     : '';
   const label = `${has ? '重新生成' : '生成'}${AI_TABS[aiTab]}`;
   // 参数表始终可填：它的行是报价字典定死的，模型没推出来的那些正是要人工补的。
@@ -587,11 +636,12 @@ function aiGenerate(tab, options) {
   const form = new FormData();
   const note = $ai('aiRequirement')?.value.trim() || '';
   if (note) form.append('note', note);
-  return aiPost(tab, Object.assign({ form }, options || {}));
+  return aiPost(tab, Object.assign({ form, keepTab:aiIndustry==='packaging' }, options || {}));
 }
 
 // --------------------------------------------------------------------------- 面板：整合图纸
 function aiRenderDrawings() {
+  if(aiIndustry==='packaging')return window.PackagingStageWorkspace.render('drawings',aiBusinessParts?.workspace);
   const plan = aiPlan();
   const parts = aiParts;
   let html = `<section class="inline-card"><div class="inline-card-title">已上传的整合图纸</div>`;
@@ -609,6 +659,10 @@ function aiRenderDrawings() {
   html += `</section>`;
 
   html += `<section class="inline-card"><div class="inline-card-title">来自 2.1 的零件（参数推荐的另一路输入）</div>`;
+  if (aiIndustry === 'packaging' && (aiBusinessParts?.scheme_labels || []).length) {
+    html += `<div class="inline-row"><b>当前图纸方案</b>${esc(aiBusinessParts.scheme_labels.map(n => `方案${n}`).join('、'))}</div>`;
+    if (aiBusinessParts.scheme_labels.length > 1) html += '<div class="inline-warn">一张图含多个互斥方案，请分别上传方案文件，不能把两案合成同一份 BOM。</div>';
+  }
   if (!parts.length) {
     html += `<div class="inline-warn">⚠ 尚未拿到 2.1 的零件清单，请先完成图纸解析。</div>`;
   } else {
@@ -617,13 +671,26 @@ function aiRenderDrawings() {
     parts.forEach(part => {
       html += `<div class="inline-cov-row ${part.hasCost ? 'reused' : 'missing'}">`
         + `<span class="inline-cov-no">${esc(part.part_id)}</span>`
-        + `<span class="inline-cov-name">${esc(part.name)} ×${part.quantity || 1}</span>`
+        + `<span class="inline-cov-name">${esc(part.name)} ×${part.quantity || 1}`
+        + (aiIndustry === 'packaging' ? `<small> · CAD 图形片段 ${part.fragments?.length || 0} 个；片段不重复计件</small>` : '')
+        + (aiIndustry === 'packaging' && part.sections?.length > 1
+          ? `<small> · 文字包含 ${esc(part.sections.map(section => section.name).join('、'))}（图形归属待核）</small>` : '')
+        + `</span>`
         + `<span class="inline-cov-code${part.hasCost ? '' : ' new'}">`
         + (part.hasCost ? `单件 ${aiMoney(part.unitCost)} 元` : '未测算成本') + `</span></div>`;
+      if (aiIndustry === 'packaging' && part.fragments?.length) {
+        html += `<details class="inline-card"><summary>${esc(part.name)} 的 ${part.fragments.length} 个 CAD 图形片段</summary>`;
+        part.fragments.forEach(fragment => {
+          const box = fragment.bbox?.length === 4 ? fragment.bbox.map(n => Number(n).toFixed(2)).join(' / ') : '边界待确认';
+          html += `<div class="inline-row"><b>${esc(fragment.component_id)}</b>${esc(box)}`
+            + `<small> · 图层 ${esc((fragment.layers || []).join('、') || '未标注')} · 图元 ${fragment.entity_ids?.length || 0} 条</small></div>`;
+        });
+        html += '</details>';
+      }
     });
     if (parts.some(part => !part.hasCost)) {
-      html += `<div class="inline-warn">⚠ 有零件在 2.1 还没做成本测算。整机成本会缺这几项的底价，`
-        + `模型只能估 —— 建议先回 2.1 把它们算完。</div>`;
+      html += `<div class="inline-warn">⚠ 有零件尚未在第 4 阶段完成成本测算。整单成本会缺这几项的底价，`
+        + `请在第 4 阶段成本测算中补齐；当前只可查看带缺口的成本草稿。</div>`;
     }
   }
   return html + `</section>`;
@@ -673,16 +740,72 @@ function aiRequiredCard() {
 }
 
 // --------------------------------------------------------------------------- 面板：参数推荐
+function aiRenderPackagingLayout() {
+  const rows = aiBusinessParts?.layout_rows || [];
+  let html = '<section class="inline-card" data-packaging-layout><div class="inline-card-title">3.1 排版排模 · 图纸证据</div>';
+  if (!rows.length) return html + '<div class="inline-empty">图纸中尚无明确排模说明或重复展开图候选；不能据此编造开料利用率。</div></section>';
+  html += '<div class="inline-warn">排模说明不计入零件清单。确认只表示认可图上文字；未绑定到具体零件、未核实纸张与用量前，不参与正式成本。</div>';
+  rows.forEach(row => {
+    const candidate = row.kind === 'drawing_layout_candidate';
+    const associated = (aiBusinessParts?.business_parts || []).filter(p => (row.part_codes || []).includes(p.business_part_code));
+    const sheet = row.sheet_mm?.length === 2 ? `${Number(row.sheet_mm[0]).toFixed(2)} × ${Number(row.sheet_mm[1]).toFixed(2)} mm` : '纸张尺寸待确认';
+    const options = (aiBusinessParts?.business_parts || []).filter(part => !row.scheme_id
+      || [row.scheme_id,'common'].includes(part.scheme_id)).map(part => {
+      const code = String(part.business_part_code || '');
+      return `<label class="ai-layout-option"><input type="checkbox" data-ai-layout-part-code value="${aiAttr(code)}"${(row.part_codes || []).includes(code) ? ' checked' : ''}><span>${esc(part.name || code)}</span></label>`;
+    }).join('');
+    html += `<div class="ai-layout-row"><div class="inline-cov-row"><span class="inline-cov-name">${row.scheme_id ? esc('方案 '+row.scheme_id)+' · ' : ''}${esc(row.text || row.raw_text)}</span>`
+      + `<span class="inline-cov-code">${esc(sheet)} · ${row.n_up ? `排 ${Number(row.n_up)} 模` : '模数待确认'} · ${row.confirmed ? '已核对文字' : '待核对'}</span>`
+      + (candidate ? '<span class="inline-cov-code">排模／草稿候选，尚非确认排模</span>'
+        : `<button type="button" class="inline-action" data-ai-layout-confirm="${aiAttr(row.entity_id)}" data-confirmed="${row.confirmed ? 'true' : 'false'}">${row.confirmed ? '撤销确认' : '确认图上排模'}</button>`) + '</div>';
+    if (associated.length) html += `<div class="ai-layout-part-title">${associated.map(p=>esc(p.name || p.business_part_code)).join('、')}</div><div class="ai-hint">已关联，无需再次保存，展开可调整。</div>`;
+    if(row.size_source==='demo_horizontal_sheet_estimate')html+='<div class="ai-hint">纸张尺寸为按展开尺寸估算，不是图纸纸张标注。</div>';
+    else if(row.size_source==='cad_layout_text')html+='<div class="ai-hint">纸张尺寸来源：CAD排模文字。</div>';
+    if (row.assignment_source === 'ai_semantic') html += '<details class="ai-layout-picker"><summary class="inline-action">AI关联依据</summary>'
+      + '<div class="ai-hint">根据库内候选语义推荐自动采用，不是图纸直接标注；可在关联零件中调整。</div>'
+      + (row.assignment_evidence || []).map(e=>'<div class="ai-hint">'+esc(e.part_code)+' · 模型自评 '+Math.round(Number(e.confidence||0)*100)+'% · '+esc(e.reason||'')+'</div>').join('')+'</details>';
+    if (row.classification_notice) html += `<div class="ai-hint">${esc(row.classification_notice)}</div>`;
+    if (row.machine_mm) html += `<div class="ai-hint">上机尺寸：${esc(row.machine_mm.join(' × '))} mm（不作为开料尺寸）</div>`;
+    if(row.utilization!=null)html+=`<div class="ai-hint">展开包络面积利用率：${(row.utilization*100).toFixed(2)}%（非刀线净面积）</div>`;
+    ['direction','margin_mm','spacing_mm'].forEach(key=>{if(row[key]!=null)html+=`<div class="ai-hint">${esc({direction:'排模方向',margin_mm:'边距(mm)',spacing_mm:'间距(mm)'}[key])}：${esc(row[key])}</div>`;});
+    if (row.association_gaps?.length) html += `<div class="ai-hint">未自动关联：${row.association_gaps.map(g=>esc(g.name)+(g.code==='ambiguous_part_name'?'（有多个对应件）':'（清单无唯一对应件）')).join('、')}</div>`;
+    html+=`<button type="button" class="inline-action" data-ai-layout-preview="${aiAttr(row.entity_id)}" aria-expanded="false">查看排模原图</button><div class="ai-layout-preview" data-ai-layout-preview-host hidden></div>`;
+    html += `<div class="ai-layout-controls"><details class="ai-layout-picker" data-ai-cut-region="${aiAttr(row.entity_id)}"><summary class="inline-action">开料尺寸与排出数量</summary>`
+      + '<div class="ai-hint">开料尺寸、上机尺寸、零件展开尺寸分别记录。近邻标注尚未证明是纸张尺寸；核实后再采纳。无排模件默认展开长+0mm、宽+5mm，可按材料配置余量。</div>';
+    (row.cut_dimension_candidates || []).forEach((dimension,index) => {
+      html += `<div class="inline-cov-row"><span>${Number(dimension.length_mm).toFixed(2)} × ${Number(dimension.width_mm).toFixed(2)} mm · ${dimension.dimension_role==='cut_sheet'?'明确开料标注':'尺寸角色待核实'}</span>`
+        + `<button class="inline-action" type="button" data-ai-cut-preview="${aiAttr(row.entity_id)}" data-index="${index}">查看原图标注</button>`
+        + `<button class="inline-action" type="button" data-ai-cut-use="${aiAttr(row.entity_id)}" data-index="${index}">填入开料尺寸</button></div>`;
+    });
+    html += `<div class="ai-layout-size-grid"><label>开料长(mm) <input type="number" min="0.01" step="0.01" data-ai-cut-length value="${aiAttr(row.sheet_mm?.[0] || '')}"></label>`
+      + `<label>开料宽(mm) <input type="number" min="0.01" step="0.01" data-ai-cut-width value="${aiAttr(row.sheet_mm?.[1] || '')}"></label></div>`;
+    associated.forEach(part => {
+      html += `<label class="ai-layout-partcount"><span>${esc(part.name || part.business_part_code)} · 每张排出</span><input type="number" min="1" step="1" data-ai-cut-count="${aiAttr(part.business_part_code)}" value="${aiAttr(row.part_counts?.[part.business_part_code] || (associated.length===1?row.n_up:'') || '')}">件</label>`;
+    });
+    html += `<div class="ai-hint">费用按各件所需展开面积占比分摊，合计等于整张费用；关联不自动推导用量。来源：${esc(row.size_source || '未取得开料尺寸')}</div>`
+      + `<button class="inline-action save" type="button" data-ai-cut-save="${aiAttr(row.entity_id)}">核实并保存开料参数</button></details>`;
+    html += `<div class="ai-layout-association-bar"><details class="ai-layout-picker"><summary class="inline-action">关联零件 · 已选 ${(row.part_codes || []).length} 项</summary>`
+      + `<div class="ai-hint">可多选；关联不推导用量，请单独核实排模与用量。</div>`
+      + (row.assignment_source === 'cad_layout_full_name' ? `<div class="ai-hint">已按 DWG 排模文字中的零件名称自动关联，可修改。</div>` : '')
+      + `<div class="ai-layout-options" data-ai-layout-parts="${aiAttr(row.entity_id)}">${options || '<div class="inline-empty">尚无可关联零件</div>'}</div></details>`
+      + `<button type="button" class="inline-action save" data-ai-layout-save="${aiAttr(row.entity_id)}">保存关联</button></div></div></div>`;
+  });
+  return html + '</section>';
+}
+
 function aiRenderParams() {
+  if(aiIndustry==='packaging')return window.PackagingStageWorkspace.render('scheme',aiBusinessParts?.workspace)
+    +aiRenderPackagingLayout()+window.PackagingStageWorkspace.render('params',aiBusinessParts?.workspace);
+  const layoutHtml = aiIndustry === 'packaging' ? aiRenderPackagingLayout() : '';
   const params = aiPlan().params;
   if (!params) {
-    return `<div class="inline-empty">尚未生成整机参数。点击上方「生成参数推荐」，`
+    return layoutHtml + `<div class="inline-empty">尚未生成整机参数。点击上方「生成参数推荐」，`
       + `平台会把<strong>你写的整合需求 + 已上传的整合图纸 + 2.1 已确认的零件</strong>一起交给模型，`
-      + `按<strong>报价成品参数字典</strong>（亿纬锂能 DA 梳理 · 产品技术参数）逐项推荐整机参数，`
+      + `按<strong>报价成品参数字典</strong>（裕同包装 DA 梳理 · 产品技术参数）逐项推荐整机参数，`
       + `并给出零件间连接关系与整机 BOM。</div>`;
   }
   const editing = true;   // 参数表一直可填，见 aiRenderActions 的 alwaysEditable
-  let html = `<section class="inline-card"><div class="inline-card-title">整机概览</div>`;
+  let html = layoutHtml + `<section class="inline-card"><div class="inline-card-title">整机概览</div>`;
   html += `<div class="inline-row"><b>整机</b>${esc(params.assembly_name || '—')}</div>`;
   const checklist = aiData?.param_checklist;
   if (checklist) html += `<div class="inline-row"><b>产品族</b>${esc(checklist.family_name)}`
@@ -724,7 +847,7 @@ function aiRenderParams() {
 }
 
 /** 确认某个环节。参数推荐缺口不拦（型号未定的方案也要能往下走），但要说出来；
-    组装工艺的确认是把任务推给财务的前提。 */
+    组装工艺的确认是把任务推给报价人员的前提。 */
 async function aiConfirmStep(step) {
   if (aiBusy) return;
   aiBusy = true;
@@ -735,14 +858,15 @@ async function aiConfirmStep(step) {
                                    progress: `正在确认${label}…` });
   try {
     aiData = await api(aiUrl(`/${step}/confirm`), { method: 'POST' });
+    if(aiIndustry==='packaging')await aiRefreshPackagingWorkspace();
     const missing = aiData?.status?.required_missing || 0;
     aiStatus(`${label}已确认`);
     aiToast(`${label}已确认`);
     aiPublishTask('task-completed', { taskId: confirmTask, label: `${label}确认`,
                                       status: 'succeeded' });
     if (step === 'process') {
-      aiSay('组装工艺已确认。现在可以点左边「确认工艺并发送至财务做成本测算」，'
-        + '把任务交给财务经理 —— 他会在 4 成本测算逐件算零件成本与组装成本。');
+      aiSay('组装工艺已确认。现在可以点左边「确认工艺并发送至报价人员做成本测算」，'
+        + '把任务交给报价人员 —— 他会在 4 成本测算逐件算零件成本与组装成本。');
     } else {
       aiSay(missing
         ? `参数推荐已确认。注意还有 ${missing} 项报价必填的成品参数没有值 —— `
@@ -763,7 +887,12 @@ async function aiConfirmStep(step) {
 /** 第 3 阶段 · 3.2 参数推荐：智能补全。只给还缺的报价必填项出**建议值**，不落库。
     复用既有 POST /integration/params/autofill 与任务轮询，不新增第二套推荐逻辑；
     建议值经 QuoteParams.applyFills() 回填到当前参数表，人工核对后保存才会写进模型。 */
-async function aiParamsAutofill() {
+function aiAutoApplicableFills(fills) {
+  return (Array.isArray(fills) ? fills : []).filter(fill => fill.source === 'saved_requirement');
+}
+
+async function aiParamsAutofill(options) {
+  const opts = options || {};
   if (aiBusy) return;
   if (!aiData?.status?.has_params) { aiToast('请先生成参数推荐', true); return; }
   aiBusy = true;
@@ -784,7 +913,8 @@ async function aiParamsAutofill() {
     aiPublishTask('task-progress', { taskId: taskId, label: '智能补全', status: 'running',
                                      progress: '已提交，正在按 2.1 零件与库内规则推缺失项…' });
     const result = await aiPollTask(taskId, card, '智能补全');
-    const fills = result?.fills || [];
+    const proposed = result?.fills || [];
+    const fills = opts.knownOnly ? aiAutoApplicableFills(proposed) : proposed;
     const unresolved = result?.unresolved || [];
     aiBusy = false;
     aiRender();                     // 先把表画回来，再往输入框里填
@@ -799,7 +929,8 @@ async function aiParamsAutofill() {
       : `没有可以推出来的参数${unresolved.length ? `：${unresolved.join('、')} 都需要人工确定。` : '。'}`);
     // 调用方（生成参数推荐链路）据此判断要不要把补上的值落库：建议已回填进表格，
     // 但只有真的填了值才值得写一次 finalize。
-    return { applied: applied, unresolved: unresolved };
+    return { applied: applied, unresolved: unresolved,
+             suggestions: proposed.filter(fill => fill.source !== 'saved_requirement') };
   } catch (error) {
     const message = error.message || '智能补全失败';
     const interrupted = aiTaskInterrupted(error);
@@ -819,7 +950,7 @@ async function aiParamsAutofill() {
 /** 「保存补填」/「确认参数已齐」：把表里的值合进整机参数（finalize），
     confirm=true 时后端校验报价必填项 —— 缺项就退回真实原因，不把缺口带给后面。
     可选第二个参数 waiver 是「仍要继续」那条路：缺口原样留档、人签了字，
-    params_final 仍为 false（签字不等于参数已齐），发送财务时同一批缺口凭它复用。 */
+    params_final 仍为 false（签字不等于参数已齐），发送报价人员时同一批缺口凭它复用。 */
 async function aiParamsFinalize(confirm, waiver) {
   if (aiBusy) return;
   aiBusy = true;
@@ -840,7 +971,7 @@ async function aiParamsFinalize(confirm, waiver) {
     aiToast(confirm ? '参数已最终确认' : '已保存');
     aiPublishTask('task-completed', { taskId: taskId, label: label, status: 'succeeded' });
     aiSay(confirm
-      ? '参数已最终确认：报价必填的成品参数都齐了，接下来排组装工艺，再把任务发送财务。'
+      ? '参数已最终确认：报价必填的成品参数都齐了，接下来排组装工艺，再把任务发送报价人员。'
       : `补填已保存${gaps.required_missing ? `，还有 ${gaps.required_missing} 项报价必填参数没有值。` : '，报价必填项已齐。'}`);
   } catch (error) {
     const message = error.message || `${label}失败`;
@@ -859,7 +990,7 @@ async function aiParamsFinalize(confirm, waiver) {
 async function aiAutoFillParams() {
   if (!aiHasParams()) return { applied: 0, unresolved: [] };
   if (!aiMissingParamFields().length) return { applied: 0, unresolved: [] };
-  const filled = await aiParamsAutofill();
+  const filled = await aiParamsAutofill({ knownOnly: true });
   if (filled && filled.applied > 0) await aiParamsFinalize(false);
   return filled || { applied: 0, unresolved: [] };
 }
@@ -891,6 +1022,9 @@ async function aiGenerateParamsFully() {
     后端真实状态（GET /integration），整合结果确实在才切到「参数推荐」页签；回读不到或
     还没分析出结果就如实返回原因，不用本地布尔冒充确认完成。 */
 async function aiConfirmDrawingsAndNext() {
+  if(aiIndustry==='packaging') {
+    return aiPackagingNext('drawings');
+  }
   if (aiBusy) {
     return { ok: false, error: { code: 'busy', message: '已有任务在执行，请稍候。' } };
   }
@@ -953,6 +1087,9 @@ function aiAskProceed(why, options = {}) {
     必填没齐时不硬阻断：把缺的项摆清楚，人点「仍要继续」就把已填的值先落库，
     再走 /params/confirm 带着缺口进入组装工艺 —— 这是人的决定，由他签字。 */
 async function aiConfirmParamsAndNext() {
+  if(aiIndustry==='packaging') {
+    return aiPackagingNext('params');
+  }
   if (aiBusy) {
     return { ok: false, error: { code: 'busy', message: '已有任务在执行，请稍候。' } };
   }
@@ -974,7 +1111,7 @@ async function aiConfirmParamsAndNext() {
     }
     // 带着缺口继续：既有的「保存补填」调用 aiParamsFinalize(false) 形态不变，只是这次
     // 多带一个签字 —— 已填的值照旧落库（params_final 仍为 false，签字不等于参数已齐），
-    // 缺口与签字一起留档，发送财务时同一批缺口凭它复用，不再要第二次签字。
+    // 缺口与签字一起留档，发送报价人员时同一批缺口凭它复用，不再要第二次签字。
     const waiver = { reason: `带缺口继续：${why}` };
     await aiParamsFinalize(false, waiver);
   }
@@ -1004,8 +1141,8 @@ function techGoNextStage(stage) {
 
 /** 「确认并进入下一步」（组装工艺页）：确认组装工艺 → 切到 4 成本测算。
     确认走既有 /integration/process/confirm，切步骤走既有嵌入导航通道；
-    确认没过就把真实原因原样返回，不往下走。交给财务的交接不在这里做 ——
-    接收人必须人工选，仍由同一页的「确认工艺并发送财务」承担。 */
+    确认没过就把真实原因原样返回，不往下走。交给报价人员的交接不在这里做 ——
+    接收人必须人工选，仍由同一页的「确认工艺并发送报价人员」承担。 */
 async function aiConfirmProcessAndNext() {
   if (aiBusy) {
     return { ok: false, error: { code: 'busy', message: '已有任务在执行，请稍候。' } };
@@ -1021,8 +1158,8 @@ async function aiConfirmProcessAndNext() {
   techGoNextStage('cost');
   aiSay('组装工艺已确认，已进入下一步 4 成本测算。'
     + (aiPlan().finance_handoff
-        ? '任务已经在财务手里，接下来由他在 4 成本测算逐件测算零件成本与组装成本。'
-        : '如果还没把任务交给财务，先在左边点「确认工艺并发送财务」（接收人要人工选），'
+        ? '任务已经在报价人员手里，接下来由他在 4 成本测算逐件测算零件成本与组装成本。'
+        : '如果还没把任务交给报价人员，先在左边点「确认工艺并发送报价人员」（接收人要人工选），'
           + '否则 4 成本测算没有可接手的测算任务。'));
   return { ok: true };
 }
@@ -1070,6 +1207,7 @@ function aiCollectParams() {
 
 // --------------------------------------------------------------------------- 面板：组装工艺
 function aiRenderProcess() {
+  if(aiIndustry==='packaging')return window.PackagingStageWorkspace.render('process',aiBusinessParts?.workspace);
   const plan = aiPlan().process;
   if (!plan) {
     return `<div class="inline-empty">尚未生成组装工艺。平台会先按整机类别检索企业工艺库里的<strong>组装路线模板</strong>，`
@@ -1111,7 +1249,7 @@ function aiProcessStep(step, index, editing) {
   if (editing) {
     const options = Object.keys(AI_TYPE_LABEL).map(type =>
       `<option value="${type}"${type === step.type ? ' selected' : ''}>${AI_TYPE_LABEL[type]}</option>`).join('');
-    return `<div class="inline-step" data-ai-step data-i="${index}"><div class="inline-sno">${esc(step.step_no)}</div>`
+    return `<div class="inline-step" data-ai-step data-i="${index}"><div class="inline-sno">${esc(step.display_no ?? (index+1))}</div>`
       + `<div class="inline-sbody"><div class="inline-edit-grid">`
       + `<label>工序号</label><input data-f="step_no" type="number" value="${aiAttr(step.step_no)}"/>`
       + `<label>名称</label><input data-f="name" value="${aiAttr(step.name || '')}"/>`
@@ -1125,9 +1263,10 @@ function aiProcessStep(step, index, editing) {
       + `</div></div>`;
   }
   const kv = (key, value) => value ? `<div><span class="inline-key">${key}:</span> ${esc(value)}</div>` : '';
-  return `<div class="inline-step"><div class="inline-sno">${esc(step.step_no)}</div><div class="inline-sbody">`
+  return `<div class="inline-step"><div class="inline-sno">${esc(step.display_no ?? (index+1))}</div><div class="inline-sbody">`
     + `<div class="inline-step-title">${esc(step.name || '')}`
     + `<span class="inline-type">${AI_TYPE_LABEL[step.type] || esc(step.type)}</span></div>`
+    + `<div class="inline-dep">工序编码：${esc(step.step_no)}</div>`
     + (step.description ? `<div class="inline-description">${esc(step.description)}</div>` : '')
     + `<div class="inline-step-grid">${kv('设备', step.equipment)}${kv('工装', step.fixture)}${kv('质量', step.quality)}`
     + (step.duration_min != null ? `<div><span class="inline-key">工时:</span> ${esc(step.duration_min)} 分</div>` : '')
@@ -1228,6 +1367,7 @@ function aiOpenQuestionsCard(assumptions, questions) {
 
 // --------------------------------------------------------------------------- 渲染入口
 function aiRender() {
+  if(aiIndustry==='packaging' && aiTab==='drawings')aiTab='params';
   const renderers = {
     drawings: aiRenderDrawings, params: aiRenderParams, process: aiRenderProcess,
   };
@@ -1241,8 +1381,9 @@ function aiRender() {
   // 一项、busy 或失败都不算完成。每次 render 都同步，重新生成 / Agent 改动后同样生效。
   const analyzed = Boolean(state.has_params && state.has_process);
   document.body.dataset.integrationAnalyzed = analyzed ? 'true' : 'false';
-  const done = { drawings: state.drawings > 0, params: state.params_confirmed,
-                 process: state.process_confirmed };
+  const done = aiIndustry==='packaging'
+    ? {params:aiBusinessParts?.workspace?.status?.['3.1']?.completed,process:aiBusinessParts?.workspace?.status?.['3.2']?.completed}
+    : { drawings: state.drawings > 0, params: state.params_confirmed, process: state.process_confirmed };
   document.querySelectorAll('#aiStepBody [data-ai-tab]').forEach(button => {
     button.classList.toggle('active', button.dataset.aiTab === aiTab);
     button.classList.toggle('done', Boolean(done[button.dataset.aiTab]));
@@ -1258,10 +1399,14 @@ function aiRender() {
     + ` · 工艺 ${state.process_confirmed ? '已确认' : state.has_process ? '待确认' : '—'}`;
   const name = aiPlan().params?.assembly_name;
   $ai('aiTitle').textContent = name ? `组装与整合 · ${name}` : '组装与整合';
+  if(aiIndustry==='packaging') {
+    $ai('aiTitle').textContent='排模与组装';
+    $ai('aiSideState').textContent=`部件 ${aiBusinessParts?.workspace?.parts?.length||0} · 排模 ${aiBusinessParts?.layout_rows?.length||0} · 工艺待补 ${aiBusinessParts?.workspace?.process_missing??'—'}`;
+  }
   aiPublishState();
 }
 
-/* 每次渲染收尾重新发布一次动作快照：父壳左侧「确认工艺并发送财务」等按钮的
+/* 每次渲染收尾重新发布一次动作快照：父壳左侧「确认工艺并发送报价人员」等按钮的
    busy / 可见性不会停在上一帧。同一帧内多次渲染合并成一次；独立打开阶段页
    （没有 TechBoardRuntime）时无副作用。 */
 let aiPublishTimer = null;
@@ -1281,12 +1426,17 @@ function aiPublishState() {
  * 单价是要拿去报价的，宁可拦住，也不要写一个 0 进去。
  */
 
-/* 「确认工艺并发送财务」的 L1 硬门禁：只判**生成依赖** —— 参数推荐 / 组装工艺跑过没有。
-   没有这两样，财务连成本都算不出来，签字也不放行（L1 不可豁免）。
+/* 「确认工艺并发送报价人员」的 L1 硬门禁：只判**生成依赖** —— 参数推荐 / 组装工艺跑过没有。
+   没有这两样，报价人员连成本都算不出来，签字也不放行（L1 不可豁免）。
    L2（报价必填缺口、三项内部确认）不在这里拦：那是「仍要继续」的签字范围，
    见 aiFinanceGaps() 与 aiConfirmProcessAndSendToFinance()。
    aiRenderOps() 的页内 why 与左侧动作快照的 run() 共用这一份，两处不许漂移。 */
 function aiFinanceBlocker() {
+  if(aiIndustry==='packaging'){
+    if(!aiBusinessParts?.workspace?.status?.['3.1']?.completed)return '请先完成排模与开料输入';
+    if(!aiHasProcess() || aiBusinessParts?.workspace?.assembly_scope_changed)return '请先生成当前方案的新增组装工艺';
+    return '';
+  }
   const state = aiData?.status || {};
   if (!state.has_params) return '请先完成参数推荐';
   if (!state.has_process) return '请先完成组装工艺';
@@ -1355,10 +1505,13 @@ function aiRenderOps() {
   const box = $ai('aiOpCost');
   const finance = plan.finance_handoff;
   box.textContent = finance
-    ? `已交给${finance.target_role_name || '财务经理'}（任务 ${finance.task_no || ''}）`
-    : '确认参数推荐与组装工艺后，把任务交给财务经理测算成本';
+    ? `已交给${finance.target_role_name || '报价人员'}（任务 ${finance.task_no || ''}）`
+    : (aiIndustry === 'packaging' ? '完成排版排模与新增组装工艺后，把任务交给报价人员测算成本'
+       : '确认参数推荐与组装工艺后，把任务交给报价人员测算成本');
 
   const financeBtn = $ai('aiToFinance');
+  const draftBtn = $ai('aiFinanceDraft');
+  if (draftBtn) { draftBtn.hidden = aiIndustry !== 'packaging'; draftBtn.disabled = aiBusy; }
   // L2 缺口不再把按钮置灰：参数推荐与组装工艺跑过（L1）就能点，缺什么由「仍要继续」
   // 签字放行。忙的时候仍然禁用 —— 那是并发保护，不是业务门禁。
   const ready = Boolean(state.has_params && state.has_process) && !aiBusy;
@@ -1368,7 +1521,7 @@ function aiRenderOps() {
   const gapsWhy = gaps.text && gaps.covered ? `${gaps.text}（这批缺口已签字放行）` : gaps.text;
   const why = aiBusy ? '正在处理…' : (aiFinanceBlocker() || gapsWhy);
   if (financeBtn) {
-    financeBtn.title = why || '把工艺、参数与用量交给财务经理，由他在 4 成本测算成本';
+    financeBtn.title = why || '把工艺、参数与用量交给报价人员，由他在 4 成本测算成本';
   }
   const badge = $ai('aiOpsWhy');
   if (badge) {
@@ -1390,24 +1543,25 @@ function aiRenderOps() {
   hint.innerHTML = (done.length
     ? done.map(line => `<div class="ai-op-done">✓ ${line}</div>`).join('')
       + `<div style="margin-top:6px">再点一次可以换个派发方式重发（旧任务会被作废）。</div>`
-    : '工艺与整机参数在这一步定稿（报价必填参数在「参数推荐」里补齐并确认）；'
-      + '<strong>成本由财务经理在 4 成本测算完成</strong>，写入数据库与发送至报价也都移到了那一步。')
+    : (aiIndustry === 'packaging' ? '本步完成排版排模和零件之间新增的组装工艺；'
+       : '工艺与整机参数在这一步定稿（报价必填参数在「参数推荐」里补齐并确认）；')
+      + '<strong>成本由报价人员在 4 成本测算完成</strong>，写入数据库与发送至报价也都移到了那一步。')
     + (why ? '' : '');
 }
 
 /** 说明区节点。抽出来只是为了上面那段读起来短一点。 */
 function $cr_hint() { return $ai('aiOpsHint'); }
 
-/** 这条任务交到哪儿了 —— 三种派发方式各有各的说法，别一律写成"已发送至财务经理"。 */
+/** 这条任务交到哪儿了 —— 三种派发方式各有各的说法，别一律写成"已发送至报价人员"。 */
 function aiHandoffWhom(finance) {
-  const name = finance.target_name || finance.target_role_name || '财务经理';
+  const name = finance.target_name || finance.target_role_name || '报价人员';
   if (finance.target_type === 'public') return '发布到公共任务池（谁都能领取）';
   if (finance.target_type === 'user') return `指派给${name}`;
   return `发给${name}（该角色的人都能领取）`;
 }
 
-/* 「发送至财务」的派发弹窗 —— 与报价助手的「转交任务」同构。
-   成本测算的默认收件角色是财务经理，但公司里做这件事的往往不止一个人：
+/* 「发送至报价人员」的派发弹窗 —— 与报价助手的「转交任务」同构。
+   成本测算的默认收件角色是报价人员，但公司里做这件事的往往不止一个人：
    点一下就自动群发给整个角色，等于替发起人做了他本来要做的选择。
    三种方式都给：发给某个角色 / 指派给某个人 / 发布到公共任务池。 */
 const AI_FINANCE_ROLE = 'finance_mgr';
@@ -1417,13 +1571,13 @@ async function aiWfApi(path) {
   return window.cpqAuth.api(path);
 }
 
-async function aiOpenFinanceDialog(waiver) {
+async function aiOpenFinanceDialog(waiver, draft = false) {
   if (aiBusy) {
-    const message = '正在处理中，请稍后再发送财务。';
+    const message = '正在处理中，请稍后再发送报价人员。';
     aiStatus(message, true);
     return { ok: false, error: { code: 'busy', message: message } };
   }
-  // 名单取不到也要能发：那时只剩「发给财务经理」这一种，与改造前的行为一致。
+  // 名单取不到也要能发：那时只剩「发给报价人员」这一种，与改造前的行为一致。
   let roles = [];
   let users = [];
   let listError = '';
@@ -1435,14 +1589,14 @@ async function aiOpenFinanceDialog(waiver) {
   }
   const me = (window.cpqAuth && window.cpqAuth.user && window.cpqAuth.user()) || {};
   const roleNameOf = code =>
-    (roles.find(r => r.role_code === code) || {}).role_name || '财务经理';
+    (roles.find(r => r.role_code === code) || {}).role_name || '报价人员';
 
   const mask = document.createElement('div');
   mask.className = 'ai-send-mask';
   mask.id = 'aiSendMask';
   mask.innerHTML =
     `<div class="ai-send-box">
-      <div class="ai-send-head"><h3>发送至财务做成本测算</h3>
+      <div class="ai-send-head"><h3>发送至报价人员做成本测算</h3>
         <p>工艺、整机参数与用量在这一步定稿。接手人会在技术工艺 4 成本测算逐件测算零件成本、
            组装成本并汇总，再决定写入数据库、发送至报价，或退回给你复核。</p></div>
       <div class="ai-send-body">
@@ -1454,7 +1608,7 @@ async function aiOpenFinanceDialog(waiver) {
           </select></div>
         <div class="ai-send-row" id="aiSendRoleRow"><label for="aiSendRole">目标角色</label>
           <select id="aiSendRole">${
-            (roles.length ? roles : [{ role_code: AI_FINANCE_ROLE, role_name: '财务经理' }])
+            (roles.length ? roles : [{ role_code: AI_FINANCE_ROLE, role_name: '报价人员' }])
               .map(r => `<option value="${aiAttr(r.role_code)}"${
                 r.role_code === AI_FINANCE_ROLE ? ' selected' : ''}>${esc(r.role_name)}</option>`)
               .join('')}</select></div>
@@ -1464,7 +1618,7 @@ async function aiOpenFinanceDialog(waiver) {
           <input id="aiSendSearch" placeholder="输入姓名/角色筛选" />
           <select id="aiSendUser" size="5"></select></div>
         <div class="ai-send-row"><label for="aiSendNote">备注（可选）</label>
-          <input id="aiSendNote" maxlength="200" placeholder="给财务的说明，如核算批量、特殊工艺" /></div>
+          <input id="aiSendNote" maxlength="200" placeholder="给报价人员的说明，如核算批量、特殊工艺" /></div>
       </div>
       <div class="ai-send-msg" id="aiSendMsg">${listError ? esc(listError) + '：只能按角色发送。' : ''}</div>
       <div class="ai-send-foot">
@@ -1499,6 +1653,7 @@ async function aiOpenFinanceDialog(waiver) {
   $ai('aiSendGo').onclick = () => {
     const way = $ai('aiSendWay').value;
     const dispatch = { target_type: way, note: $ai('aiSendNote').value.trim() };
+    if (draft) dispatch.draft = true;
     if (way === 'role') dispatch.target_role_code = $ai('aiSendRole').value;
     if (way === 'user') {
       dispatch.target_user_id = $ai('aiSendUser').value;
@@ -1511,7 +1666,7 @@ async function aiOpenFinanceDialog(waiver) {
   };
 }
 
-/* 「确认工艺并发送财务」的链路：组装工艺还没确认就先走既有 /process/confirm 把它
+/* 「确认工艺并发送报价人员」的链路：组装工艺还没确认就先走既有 /process/confirm 把它
    确认掉（确认没通过就带真实原因停下），再由既有 aiFinanceBlocker 判定 L1 生成依赖；
    L2 缺口（报价必填 + 三项内部确认）不硬拦 —— 用既有 aiAskProceed 取得本人签字，
    点「仍要继续」才带着签字打开既有接收人弹窗，点「取消」即停、不发送不落库。
@@ -1538,38 +1693,38 @@ async function aiConfirmProcessAndSendToFinance() {
       + `报价测算单上对应的格子仍是空白；签字：${signed.waived_by || '本人'}`
       + `${signed.waived_at ? `（${signed.waived_at}）` : ''}`
       + `${signed.reason ? `，事由：${signed.reason}` : ''}。`
-      + `现在把工艺、参数与用量发给财务，缺口按那次签字放行。`);
+      + `现在把工艺、参数与用量发给报价人员，缺口按那次签字放行。`);
     return aiOpenFinanceDialog(null);
   }
   if (gaps.text && !gaps.covered) {
     const go = await aiAskProceed(
       `${gaps.text}\n\n这些项平台推不出来，需要有人给个值。现在继续的话，报价测算单上`
       + `这几格会是空白，内部确认也按你的签字放行；平台会记下是你签的字，`
-      + `之后不再按同一批缺口拦你。确定要带着缺口发送财务吗？`,
+      + `之后不再按同一批缺口拦你。确定要带着缺口发送报价人员吗？`,
       { title: '这一步还有没完成的项' });
     if (!go) {
       return { ok: false, error: { code: 'required-missing',
-        message: `${gaps.text}已停在发送财务这一步：补填参数或点确认后再重试。` } };
+        message: `${gaps.text}已停在发送报价人员这一步：补填参数或点确认后再重试。` } };
     }
     waiver = { reason: `带缺口继续：${gaps.text}` };
   }
   return aiOpenFinanceDialog(waiver);
 }
 
-/* 发送财务的后台链路：动作条目只启动它、秒级回执，由这里在真正结束时自报收尾。
+/* 发送报价人员的后台链路：动作条目只启动它、秒级回执，由这里在真正结束时自报收尾。
    父壳那 20 秒超时只用来抓「看板没响应」，不再误伤要人选接收人的弹窗。 */
 async function aiSendToFinanceInBackground() {
   try {
     const result = await aiConfirmProcessAndSendToFinance();
     if (result && result.ok === false) {
       aiSettleIfNeeded('task-failed', 'sendIntegrationToFinance',
-        { message: (result.error && result.error.message) || '发送财务失败，请查看右侧看板提示。' });
+        { message: (result.error && result.error.message) || '发送报价人员失败，请查看右侧看板提示。' });
       return;
     }
     aiSettleIfNeeded('task-completed', 'sendIntegrationToFinance');
   } catch (error) {
     aiSettleIfNeeded('task-failed', 'sendIntegrationToFinance',
-      { message: (error && error.message) || '发送财务失败，请查看右侧看板提示。' });
+      { message: (error && error.message) || '发送报价人员失败，请查看右侧看板提示。' });
   } finally {
     aiDeferredBusy = false;
     window.TechBoardRuntime.updateActionState('sendIntegrationToFinance', { busy: false });
@@ -1578,7 +1733,8 @@ async function aiSendToFinanceInBackground() {
 
 async function aiRunOp(kind, dispatch) {
   if (aiBusy) return;
-  const labels = { 'send-to-finance': '确认工艺并发送至财务做成本测算' };
+  const labels = { 'send-to-finance': '确认工艺并发送至报价人员做成本测算' };
+  if (dispatch && dispatch.draft) labels['send-to-finance'] = '发送包装内部草稿核算（不可正式发布）';
   aiBusy = true;
   aiRenderOps();
   aiRenderActions();
@@ -1601,10 +1757,12 @@ async function aiRunOp(kind, dispatch) {
     card.log([`任务 ${finance.task_no || ''} 已${whom}`,
       `  他将在技术工艺 4 成本测算逐件测算零件成本与组装成本`,
       `  写入数据库与发送至报价也都在那一步完成`]);
-    aiSay(`工艺已确认，任务 ${finance.task_no || ''} 已${whom}做成本测算。
+    aiSay(`${finance.draft ? '内部草稿已交接，未代签参数或工艺确认' : '工艺已确认'}，任务 ${finance.task_no || ''} 已${whom}做成本测算。
 `
       + `他会在 4 成本测算逐个零件加整机算完成本，然后选择写入数据库、发送至报价，`
-      + `或把结果退回给你复核工艺与用量。报价必填参数已在前面「参数推荐」里定稿。`);
+      + (finance.draft ? `或退回补齐缺口；当前参数和工艺未定稿，成本仅用于内部草稿核算。`
+                       : (aiIndustry === 'packaging' ? `或把结果退回给你复核工艺、排模与用量。`
+                          : `或把结果退回给你复核工艺与用量。报价必填参数已在前面「参数推荐」里定稿。`)));
     card.done(true);
     aiStatus(`${labels[kind]}完成`);
     aiPublishTask('task-completed', { taskId: opTask, label: labels[kind],
@@ -1621,7 +1779,209 @@ async function aiRunOp(kind, dispatch) {
   }
 }
 
+function aiLayoutSelectedCodes(group) {
+  return Array.from(group?.querySelectorAll('[data-ai-layout-part-code]:checked') || []).map(input => input.value);
+}
+
+function aiLayoutPreviewRegion(scene,layout,layouts) {
+  if(Array.isArray(layout?.preview_bbox)&&layout.preview_bbox.length===4)return layout.preview_bbox;
+  const pos=layout?.position;
+  if(!Array.isArray(pos)||pos.length<2)return null;
+  const distance=(p,b)=>Math.max(b[0]-p[0],0,p[0]-b[2])**2+Math.max(b[1]-p[1],0,p[1]-b[3])**2;
+  const frames=(scene.entities||[]).filter(e=>e.closed&&e.points?.length>=4&&e.points.length<=5&&e.bbox?.length===4)
+    .filter(e=>{const b=e.bbox,points=e.points;
+      return points.every(p=>(Math.abs(p[0]-b[0])<.01||Math.abs(p[0]-b[2])<.01)&&(Math.abs(p[1]-b[1])<.01||Math.abs(p[1]-b[3])<.01))
+        &&distance(pos,b)<=(Math.max(b[2]-b[0],b[3]-b[1])*.25)**2
+        &&!(layouts||[]).some(r=>r.entity_id!==layout.entity_id&&r.position?.length>=2&&distance(r.position,b)<=distance(pos,b));});
+  frames.sort((a,b)=>(a.bbox[2]-a.bbox[0])*(a.bbox[3]-a.bbox[1])-(b.bbox[2]-b.bbox[0])*(b.bbox[3]-b.bbox[1]));
+  return frames[0]?.bbox||null;
+}
+
+function aiLayoutCadSvg(doc,layout) {
+  const scene = doc?.cad_scene || {};
+  const region=layout?aiLayoutPreviewRegion(scene,layout,aiBusinessParts?.layout_rows||[]):null;
+  if(layout&&!region)return '';
+  const reach=region?Math.max(region[2]-region[0],region[3]-region[1])*.08:0;
+  const local=region?[region[0]-reach,region[1]-reach,region[2]+reach,region[3]+reach]:null;
+  const rows = (scene.entities || []).filter(row => scene.layer_visibility?.[row.layer] !== false)
+    .filter(row=>!local||(row.bbox?.length===4&&row.bbox[0]>=local[0]&&row.bbox[1]>=local[1]&&row.bbox[2]<=local[2]&&row.bbox[3]<=local[3]));
+  const boxes = rows.map(row => row.bbox).filter(box => Array.isArray(box) && box.length === 4 && box.every(n => Number.isFinite(Number(n))));
+  if (!boxes.length) return '';
+  const box = [Math.min(...boxes.map(b=>Number(b[0]))),Math.min(...boxes.map(b=>Number(b[1]))),Math.max(...boxes.map(b=>Number(b[2]))),Math.max(...boxes.map(b=>Number(b[3])))];
+  const pad = Math.max(box[2]-box[0],box[3]-box[1],1)*.02;
+  const colours = {cut:'#dc2626',half_cut:'#1f6feb',crease:'#16a34a',v_groove:'#ec4899',frame:'#eab308',bleed:'#eab308',print:'#57606a',hole:'#cf222e',glue_flap:'#f59e0b'};
+  const aci = {1:'#dc2626',2:'#eab308',3:'#16a34a',4:'#06b6d4',5:'#1f6feb',6:'#ec4899',7:'#57606a'};
+  const drawing = rows.map(row => {
+    const colour = colours[row.role] || aci[row.aci_color || row.layer_aci_color] || '#8b949e';
+    if (row.kind === 'text') {
+      if (!Number.isFinite(Number(row.x)) || !Number.isFinite(Number(row.y))) return '';
+      const height = Number(row.height)>0 ? Number(row.height) : 2.5;
+      return `<text x="${Number(row.x)}" y="${-Number(row.y)}" font-size="${height}" fill="${colour}">${esc(row.text || '')}</text>`;
+    }
+    const points = (row.points || []).filter(p=>Array.isArray(p) && p.length>=2 && p.slice(0,2).every(n=>Number.isFinite(Number(n)))).map(p=>`${Number(p[0])},${-Number(p[1])}`);
+    if (points.length < 2) return '';
+    const tag = row.closed ? 'polygon' : 'polyline';
+    return `<${tag} points="${points.join(' ')}" fill="none" stroke="${colour}" stroke-width="1" vector-effect="non-scaling-stroke"/>`;
+  }).join('');
+  if (!drawing) return '';
+  return `<svg viewBox="${box[0]-pad} ${-box[3]-pad} ${box[2]-box[0]+2*pad} ${box[3]-box[1]+2*pad}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="排模图纸原图">${drawing}</svg>`;
+}
+
+let aiLayoutPreviewCache = {key:'',promise:null};
+async function aiToggleLayoutPreview(button) {
+  const host = button.closest('.ai-layout-row')?.querySelector('[data-ai-layout-preview-host]');
+  if (!host) return;
+  const show = host.hidden;
+  host.hidden = !show;
+  button.setAttribute('aria-expanded', String(show));
+  button.textContent = show ? '收起排模原图' : '查看排模原图';
+  if (!show || host.querySelector('svg')) return;
+  host.textContent = '读取排模原图…';
+  const key = aiPid + ':' + (aiBusinessParts?.business_parts_hash || '');
+  try {
+    if (aiLayoutPreviewCache.key !== key || !aiLayoutPreviewCache.promise) {
+      aiLayoutPreviewCache = {key,promise:api(`/api/projects/${encodeURIComponent(aiPid)}/requirement/packaging-geometry`)};
+    }
+    const doc = await aiLayoutPreviewCache.promise;
+    const layout=(aiBusinessParts?.layout_rows||[]).find(r=>r.entity_id===button.dataset.aiLayoutPreview);
+    if(!layout)throw new Error('当前排模记录已变化，请刷新本页。');
+    const svg = aiLayoutCadSvg(doc,layout);
+    if (!svg){host.textContent='当前排模尚未定位到独立图框；可用页面原图入口核对，不把整张图冒充本排模。';return;}
+    host.innerHTML = '<div class="ai-hint">本排模局部原图 · 保留CAD图层和尺寸标注</div>' + svg;
+  } catch (error) {
+    if (aiLayoutPreviewCache.key === key) aiLayoutPreviewCache.promise = null;
+    host.textContent = '排模原图读取失败：' + error.message;
+    const retry = document.createElement('button');retry.type='button';retry.className='inline-action';retry.textContent='重试';
+    retry.onclick=()=>{host.hidden=true;void aiToggleLayoutPreview(button);};host.appendChild(retry);
+  }
+}
+
 function aiBindBody() {
+  document.querySelectorAll('[data-ai-layout-preview]').forEach(button=>{button.onclick=()=>aiToggleLayoutPreview(button);});
+  document.querySelectorAll('[data-pkg-save-assembly]').forEach(button=>{button.onclick=async()=>{
+    const group=button.closest('[data-pkg-assembly-step]');
+    const index=Number(button.dataset.pkgSaveAssembly);
+    const current=aiBusinessParts?.workspace?.assembly_steps?.[index];
+    const payload=JSON.parse(JSON.stringify(aiPlan().process||{}));
+    const step=(payload.steps||[]).find(s=>s.step_no===current?.step_no);
+    if(!step||!group)return;
+    step.part_codes=Array.from(group.querySelectorAll('[data-pkg-assembly-part]:checked')).map(input=>input.dataset.pkgAssemblyPart);
+    aiUserSay('保存“'+step.name+'”的关联零件。');button.disabled=true;
+    try{
+      aiData=await api(aiUrl('/process'),{method:'PUT',body:JSON.stringify(payload)});
+      await aiRefreshPackagingWorkspace();aiRender();aiSay('工序关联已保存，原成本需按更新后的路线重算。');
+    }catch(error){aiToast(error.message,true);button.disabled=false;}
+  };});
+  document.querySelectorAll('[data-pkg-drawing]').forEach(button=>{button.onclick=()=>{
+    const code=button.dataset.pkgDrawing.split('::')[0];
+    sessionStorage.removeItem('cpq:packaging-focus:'+aiPid);
+    if(code)sessionStorage.setItem('cpq:packaging-focus:'+aiPid,code);
+    window.TechEmbed.requestNavigate('drawing',aiPid);
+  };});
+  document.querySelectorAll('[data-pkg-scheme]').forEach(button=>{button.onclick=async()=>{
+    try {
+      aiUserSay('采用图纸方案 '+button.dataset.pkgScheme);button.disabled=true;
+      await api(`/api/projects/${encodeURIComponent(aiPid)}/requirement/packaging-business-parts/scheme`,{
+        method:'POST',body:JSON.stringify({scheme_id:button.dataset.pkgScheme,business_parts_hash:aiBusinessParts.business_parts_hash})});
+      await aiRefreshPackagingWorkspace();aiRender();aiSay('当前方案已采用，其他方案仍保留。');
+    }catch(error){aiToast(error.message,true);}finally{button.disabled=false;}
+  };});
+  document.querySelectorAll('[data-pkg-save-allowance]').forEach(button=>{button.onclick=async()=>{
+    try {
+      const settings={...(aiBusinessParts?.workspace?.cut_settings||{}),
+        cut_margin_length_mm:Number(document.querySelector('[data-pkg-margin-length]').value),
+        cut_margin_width_mm:Number(document.querySelector('[data-pkg-margin-width]').value)};
+      settings.cut_allowances={...(settings.cut_allowances||{})};
+      document.querySelectorAll('[data-pkg-material]').forEach(row=>{
+        settings.cut_allowances[row.dataset.pkgMaterial]={length_mm:Number(row.querySelector('[data-pkg-material-length]').value),width_mm:Number(row.querySelector('[data-pkg-material-width]').value)};
+      });
+      aiUserSay('保存开料余量。');button.disabled=true;
+      aiData=await api(aiUrl(''),{method:'PUT',body:JSON.stringify({requirement_note:aiPlan().requirement_note||'',quantity:aiPlan().quantity||1,packaging_cut_settings:settings})});
+      await aiRefreshPackagingWorkspace();aiRender();aiSay('开料余量已保存，第4阶段使用同一规则重算成本。');
+    }catch(error){aiToast(error.message,true);}finally{button.disabled=false;}
+  };});
+  document.querySelectorAll('[data-ai-cut-use]').forEach(button => {
+    button.onclick = () => {
+      const row=aiBusinessParts.layout_rows.find(r=>r.entity_id===button.dataset.aiCutUse);
+      const dimension=row?.cut_dimension_candidates?.[Number(button.dataset.index)];
+      const region=button.closest('[data-ai-cut-region]');
+      if (!dimension || !region) return;
+      region.querySelector('[data-ai-cut-length]').value=dimension.length_mm;
+      region.querySelector('[data-ai-cut-width]').value=dimension.width_mm;
+    };
+  });
+  document.querySelectorAll('[data-ai-cut-save]').forEach(button => {
+    button.onclick = async () => {
+      const region=button.closest('[data-ai-cut-region]');
+      const part_counts=Object.fromEntries(Array.from(region.querySelectorAll('[data-ai-cut-count]')).map(i=>[i.dataset.aiCutCount,Number(i.value)]));
+      try {
+        button.disabled=true;
+        aiBusinessParts=await api(`/api/projects/${encodeURIComponent(aiPid)}/requirement/packaging-layout/${encodeURIComponent(button.dataset.aiCutSave)}/confirmation`,{
+          method:'PUT',body:{confirmed:true,business_parts_hash:aiBusinessParts.business_parts_hash,
+            cut_inputs:{sheet_mm:[Number(region.querySelector('[data-ai-cut-length]').value),Number(region.querySelector('[data-ai-cut-width]').value)],part_counts}}});
+        await aiRefreshPackagingWorkspace();
+        aiRender();
+      } catch(error) { alert(error.message); button.disabled=false; }
+    };
+  });
+  document.querySelectorAll('[data-ai-cut-preview]').forEach(button => {
+    button.onclick=async () => {
+      try {
+        const response=await fetch(`/api/projects/${encodeURIComponent(aiPid)}/requirement/packaging-layout/${encodeURIComponent(button.dataset.aiCutPreview)}/dimension-preview?index=${button.dataset.index}`);
+        if (!response.ok) throw new Error(`标注读取失败 HTTP ${response.status}`);
+        const url=URL.createObjectURL(await response.blob());
+        const dialog=document.createElement('dialog'); dialog.className='inline-card';
+        dialog.style.width='75vw';
+        dialog.innerHTML='<div class="inline-card-title">原图标注局部 · 蓝色为选中标注，灰色为实际CAD轮廓</div><img alt="原图标注" style="width:100%;max-height:70vh"><button type="button" class="inline-action">关闭</button>';
+        dialog.querySelector('img').src=url;
+        dialog.querySelector('button').onclick=()=>dialog.close();
+        dialog.addEventListener('close',()=>{URL.revokeObjectURL(url);dialog.remove();});
+        document.body.appendChild(dialog); dialog.showModal();
+      } catch(error) { alert(error.message); }
+    };
+  });
+  document.querySelectorAll('[data-ai-layout-parts]').forEach(group => {
+    group.onchange = () => {
+      const summary = group.closest('details')?.querySelector('summary');
+      if (summary) summary.textContent = `关联零件 · 已选 ${aiLayoutSelectedCodes(group).length} 项`;
+    };
+  });
+  document.querySelectorAll('[data-ai-layout-save]').forEach(button => {
+    button.onclick = async () => {
+      const group = Array.from(document.querySelectorAll('[data-ai-layout-parts]'))
+        .find(el => el.dataset.aiLayoutParts === button.dataset.aiLayoutSave);
+      const selectedCodes = aiLayoutSelectedCodes(group);
+      button.disabled = true;
+      button.textContent = '保存中…';
+      button.setAttribute('aria-busy', 'true');
+      group?.querySelectorAll('input').forEach(input => { input.disabled = true; });
+      try {
+        aiBusinessParts = await api(`/api/projects/${encodeURIComponent(aiPid)}/requirement/packaging-layout/${encodeURIComponent(button.dataset.aiLayoutSave)}/confirmation`, {
+          method: 'PUT', body: JSON.stringify({ confirmed: false,
+            part_codes: selectedCodes }),
+        });
+        await aiRefreshPackagingWorkspace();
+        aiRender();
+      } catch (error) { aiToast(error.message || '排模关联保存失败', true); }
+      finally {
+        button.disabled = false;
+        button.textContent = '保存关联';
+        button.removeAttribute('aria-busy');
+        group?.querySelectorAll('input').forEach(input => { input.disabled = false; });
+      }
+    };
+  });
+  document.querySelectorAll('[data-ai-layout-confirm]').forEach(button => {
+    button.onclick = async () => {
+      try {
+        aiBusinessParts = await api(`/api/projects/${encodeURIComponent(aiPid)}/requirement/packaging-layout/${encodeURIComponent(button.dataset.aiLayoutConfirm)}/confirmation`, {
+          method: 'PUT', body: JSON.stringify({ confirmed: button.dataset.confirmed !== 'true' }),
+        });
+        await aiRefreshPackagingWorkspace();
+        aiRender();
+      } catch (error) { aiToast(error.message || '排模确认失败', true); }
+    };
+  });
   document.querySelectorAll('[data-ai-drop]').forEach(button => {
     button.onclick = () => aiDropDrawing(button.dataset.aiDrop);
   });
@@ -1733,13 +2093,19 @@ async function aiUploadDrawings(files) {
 
 /** 一键跑完三个环节。任一环节失败就停在那里 —— 后面两个本来就依赖它的结果。 */
 async function aiRunAll() {
+  if(aiIndustry==='packaging') {
+    if(typeof aiUserSay==='function')aiUserSay('读取方案与部件。');
+    await aiRefreshPackagingWorkspace();
+    aiSay('当前方案与部件已读取；本步骤不生成参数或工艺，请在各自页签继续。');
+    aiRender();return;
+  }
   const note = $ai('aiRequirement').value.trim();
   await api(aiUrl(''), {
     method: 'PUT',
     body: JSON.stringify({ requirement_note: note, quantity: aiPlan().quantity || 1 }),
   }).then(data => { aiData = data; }).catch(() => {});
   aiSay('开始整合分析：参数推荐 → 组装工艺，两步依次进行。'
-    + '成本测算由财务经理在第 4 阶段做（左边「确认工艺并发送财务」之后）。');
+    + '成本测算由报价人员在第 4 阶段做（左边「确认工艺并发送报价人员」之后）。');
   for (const step of ['params', 'process']) {
     await aiGenerate(step);
     if (!aiData?.status?.[{ params: 'has_params', process: 'has_process' }[step]]) {
@@ -1754,7 +2120,7 @@ async function aiRunAll() {
   aiTab = 'process';
   aiRender();
   aiSay('参数推荐与组装工艺都已生成。逐项核对后，分别点「确认参数推荐」与「确认组装工艺」，'
-    + '再把任务发给财务经理做成本测算（4 成本测算）。');
+    + '再把任务发给报价人员做成本测算（4 成本测算）。');
 }
 
 /* ------------------------------------------------------- 模型参数设置
@@ -1819,7 +2185,7 @@ async function aiLoadModelLabel() {
 // --------------------------------------------------------------------------- 启动
 function aiBindShell() {
   document.querySelectorAll('[data-ai-tab]').forEach(button => {
-    button.onclick = () => { aiTab = button.dataset.aiTab; aiRender(); };
+    button.onclick = () => aiSetTab(button.dataset.aiTab);
   });
   // 左边已经是 56px 导航条，没有可折叠的卡片了；右窗仍是浮动小窗，折叠方式与 2.1
   // 一致：把 collapsed 打在 dock 上（agent-chat.css 里同时管宽度与箭头方向）。
@@ -1838,6 +2204,7 @@ function aiBindShell() {
   // 不直接发：先走与左侧动作同一条链路 —— 组装工艺没确认就先确认，L2 缺口由「仍要继续」
   // 取得本人签字，最后才让人选派发方式（角色 / 指定人 / 公共任务池），和报价助手一致。
   $ai('aiToFinance').onclick = () => aiConfirmProcessAndSendToFinance();
+  if ($ai('aiFinanceDraft')) $ai('aiFinanceDraft').onclick = () => aiOpenFinanceDialog(null, true);
   $ai('aiSend').onclick = () => aiSendNote();
   $ai('aiInput').onkeydown = event => {
     if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); aiSendNote(); }
@@ -2021,6 +2388,10 @@ async function aiConfirm() {
 /** 2.1 的零件与它们已测算的单件成本 —— 整合图纸页要拿它说明"底价从哪来"。 */
 async function aiLoadParts() {
   try {
+    if (aiIndustry === 'packaging') {
+      const board=await aiRefreshPackagingWorkspace();
+      return board.parts;
+    }
     const aggregate = await api(`/api/projects/${encodeURIComponent(aiPid)}/summary`);
     const parts = aggregate?.ir?.parts || [];
     const costs = await Promise.all(parts.map(part =>
@@ -2036,6 +2407,28 @@ async function aiLoadParts() {
   } catch { return []; }
 }
 
+async function aiRefreshPackagingWorkspace() {
+  aiBusinessParts=await api(`/api/projects/${encodeURIComponent(aiPid)}/requirement/packaging-business-parts?workspace=true`);
+  window.CadWorkflowNavigation?.setPackagingStatus?.(aiBusinessParts.workspace.status);
+  return aiBusinessParts.workspace;
+}
+
+async function aiPackagingNext(tab) {
+  if(aiBusy||aiDeferredBusy)return {ok:false,error:{code:'busy',message:'已有任务在执行，请稍候'}};
+  const prepared=await aiPost('name-associations',{label:'核对排模与材料关联',keepTab:true});
+  if(!prepared.ok)return prepared;
+  aiData=await api(aiUrl(''),{method:'PUT',body:JSON.stringify({requirement_note:aiPlan().requirement_note||'',quantity:aiPlan().quantity||1,prepare_packaging_cut_inputs:true})});
+  const board=await aiRefreshPackagingWorkspace();
+  const key='3.1';
+  if(!board.status[key].completed) {
+    const message=board.status[key].missing.join('；')||'请先完成方案选择和开料输入';
+    aiToast(message,true);return {ok:false,error:{code:'packaging-step-not-ready',message}};
+  }
+  aiSetTab('process');
+  aiSay('开料输入已齐，进入组装工艺。');
+  return {ok:true};
+}
+
 async function aiStart() {
   if (!aiPid) { if(window.TechEmbed&&window.TechEmbed.embedded){window.TechEmbed.exitToTechHome();return;} location.href = 'home.html'; return; }
   aiBindShell();
@@ -2044,17 +2437,46 @@ async function aiStart() {
   aiLoadManifest();
   aiLoadAgentMeta();
   try {
-    const [payload, parts] = await Promise.all([api(aiUrl('')), aiLoadParts()]);
+    const savedPlan = api(aiUrl('')).then(payload=>({payload}),error=>({error}));
+    const requirementPayload = await api(`/api/projects/${encodeURIComponent(aiPid)}/requirement`).catch(() => ({}));
+    aiIndustry = String(requirementPayload?.requirement?.data?.industry || '');
+    if (aiIndustry === 'packaging') {
+      document.body.dataset.industry='packaging';
+      const names = { params: '排版排模', process: '组装工艺' };
+      Object.assign(AI_TABS,names);
+      Object.keys(names).forEach(key=>{AI_TAB_NAMES[key]=`${{params:'3.1',process:'3.2'}[key]} ${names[key]}`;});
+      window.CadWorkflowNavigation?.setIndustry?.('packaging');
+      document.querySelectorAll('[data-ai-tab]').forEach(button => {
+        if(button.dataset.aiTab==='drawings'){button.hidden=true;button.setAttribute('aria-hidden','true');return;}
+        const name = names[button.dataset.aiTab];
+        if (name) {
+          const label=`${{ params: '3.1', process: '3.2' }[button.dataset.aiTab]} ${name}`;
+          const title=button.querySelector('b');if(title)title.textContent=label;else button.textContent=label;
+          button.setAttribute('aria-label',label);
+          const detail=button.querySelector('.oc-rail-tip span');if(detail)detail.textContent='包装业务工作区';
+        }
+      });
+      if(aiTab==='drawings')aiTab='params';
+      const requested=new URLSearchParams(location.search).get('view')||sessionStorage.getItem('cpq:packaging-view:'+aiPid);
+      if(requested==='process'||requested==='params')aiTab=requested;
+      sessionStorage.removeItem('cpq:packaging-view:'+aiPid);
+      const start=$ai('aiStart');if(start)start.textContent='读取排模数据';
+    }
+    const settledPlan = await savedPlan;
+    if(settledPlan.error) throw settledPlan.error;
+    const payload = settledPlan.payload;
     aiData = payload;
-    aiParts = parts;
+    aiParts = [];
     $ai('aiRequirement').value = aiPlan().requirement_note || '';
     const state = aiData.status || {};
     // 落在"下一件该做的事"上。
-    aiTab = state.has_process ? 'process' : state.has_params ? 'params' : 'drawings';
+    if(aiIndustry!=='packaging')aiTab = state.has_process ? 'process' : state.has_params ? 'params' : 'drawings';
     aiRender();
-    await aiReplayTimeline();
+    aiReplayTimeline().catch(() => null);
     aiStatus(state.confirmed ? '本步已确认' : '就绪');
-    if (!parts.length) aiSay('还没有拿到 2.1 的零件清单。请先完成 2.1 图纸解析 —— 3 组装与整合是把那些零件装回整机。');
+    aiLoadParts().then(parts => { aiParts=parts; aiRender();
+      if (!parts.length) aiStatus('整合结果已读取；零件清单暂未取得，请检查 2.1。');
+    }).catch(() => aiStatus('整合结果已读取；零件明细读取失败，请重试。',true));
   } catch (error) {
     $ai('aiBody').innerHTML = `<div class="inline-empty error">读取失败：${esc(error.message)}</div>`;
     aiStatus(`读取失败：${error.message}`, true);
@@ -2063,7 +2485,7 @@ async function aiStart() {
 
 aiStart();
 
-/* 统一看板协议：3 组装与整合的整合分析与发送财务注册成语义化动作，内部页签注册成语义化视图。
+/* 统一看板协议：3 组装与整合的整合分析与发送报价人员注册成语义化动作，内部页签注册成语义化视图。
  * 父壳底栏 / 标题行只发动作名 / 视图名，页面上的原按钮继续走同一份实现。 */
 (function aiRegisterTechBoardActions() {
   if (!window.TechBoardRuntime || typeof window.TechBoardRuntime.registerActions !== 'function') return;
@@ -2089,6 +2511,7 @@ aiStart();
         return { ok: true };
       },
       getState: () => {
+        if(aiIndustry==='packaging')return {visible:aiTab==='params',enabled:true,busy:aiBusy||aiDeferredBusy,label:'读取排模数据',role:'aux',order:10};
         const analyzed = aiAnalyzed();
         const busy = aiBusy || aiDeferredBusy;
         // 开始整合分析是「整合图纸」页的起点：整条链（参数推荐 + 组装工艺）从这里发起，
@@ -2100,10 +2523,10 @@ aiStart();
       },
     },
     // 组装工艺页的收口动作：工艺生成后它就是这一步的主按钮 —— 没确认过就先按既有
-    // /process/confirm 确认（不做死按钮），再由既有弹窗选接收人把任务交给财务。
+    // /process/confirm 确认（不做死按钮），再由既有弹窗选接收人把任务交给报价人员。
     // 弹窗要人操作，所以是 deferred：条目只启动、秒级回执，成败由后台链路自报。
     sendIntegrationToFinance: {
-      label: '确认工艺并发送财务',
+      label: '确认工艺并发送报价人员',
       deferred: true,
       run: () => {
         // 同步回执里只判 L1 生成依赖（参数推荐 / 组装工艺跑过没有），并如实说清楚；
@@ -2126,16 +2549,17 @@ aiStart();
         const show = aiTab === 'process';
         return { visible: show, enabled: true, busy: aiBusy || aiDeferredBusy,
                  analyzed: analyzed, role: (show && aiHasProcess()) ? 'primary' : 'aux', order: 42,
-                 hint: '确认工艺并把任务交给财务做成本测算' };
+                 hint: '确认工艺并把任务交给报价人员做成本测算' };
       },
     },
     // 整合图纸页的收口动作：分析出结果后，「确认图纸并进入参数推荐」才是这一步的下一步，
-    // 财务交接不抢主按钮（它只属于组装工艺页）。role 与可见性同一个条件，全页签只此一颗。
+    // 报价人员交接不抢主按钮（它只属于组装工艺页）。role 与可见性同一个条件，全页签只此一颗。
     confirmDrawingsAndNext: {
       label: '确认图纸并进入参数推荐',
       order: 15,
       run: () => aiConfirmDrawingsAndNext(),
       getState: () => {
+        if(aiIndustry==='packaging')return {visible:false,enabled:true,busy:aiBusy,label:'进入排版排模',role:'aux',order:15};
         const show = aiTab === 'drawings' && aiAnalyzed();
         return { visible: show, enabled: true, busy: aiBusy,
                  analyzed: show, role: show ? 'primary' : 'aux', order: 15,
@@ -2156,7 +2580,7 @@ aiStart();
       // 左侧因此不再需要「智能补全 / 保存补填 / 确认参数已齐」三颗按钮。
       run: () => { aiGenerateParamsFully(); return { ok: true }; },
       getState: () => {
-        const show = aiTab === 'params';
+        const show = aiTab === 'params' && aiIndustry!=='packaging';
         // 未生成时它就是参数页的主按钮；生成之后主按钮交给「确认并进入下一步」。
         return { visible: show, enabled: true, busy: aiBusy,
                  role: aiHasParams() ? 'aux' : 'primary', order: 30 };
@@ -2185,8 +2609,10 @@ aiStart();
         return { ok: true };
       },
       // role 只在这里声明一次：整个 3 组装与整合页只允许有「当前那一个」主按钮。
-      getState: () => ({ visible: aiTab === 'params' && aiHasParams(),
-                         enabled: true, busy: aiBusy, role: 'primary', order: 35 }),
+      getState: () => {
+        if(aiIndustry==='packaging')return {visible:aiTab==='params',label:'进入组装工艺',enabled:true,busy:aiBusy,role:'primary',order:35};
+        return { visible: aiTab === 'params' && aiHasParams(), enabled: true, busy: aiBusy, role: 'primary', order: 35 };
+      },
     },
     generateIntegrationProcess: {
       label: '一键生成组装工艺',
@@ -2195,14 +2621,15 @@ aiStart();
       deferred: true,
       run: () => { aiGenerate('process'); return { ok: true }; },
       getState: () => {
+        if(aiIndustry==='packaging')return {visible:aiTab==='process',enabled:true,busy:aiBusy,label:'生成新增组装工艺',role:aiHasProcess()?'aux':'primary',order:40};
         const show = aiTab === 'process';
         // 未生成工艺时它就是本页主按钮；生成之后主按钮交给「确认并进入下一步」。
         return { visible: show, enabled: true, busy: aiBusy,
                  role: aiHasProcess() ? 'aux' : 'primary', order: 40 };
       },
     },
-    // 组装工艺页的收口不再给「去 4 成本测算」单独一颗按钮：成本测算是财务经理那一步，
-    // 工艺经理在这里只需把任务交给财务。工艺生成后的主按钮是「确认工艺并发送财务」，
+    // 组装工艺页的收口不再给「去 4 成本测算」单独一颗按钮：成本测算是报价人员那一步，
+    // 工艺经理在这里只需把任务交给报价人员。工艺生成后的主按钮是「确认工艺并发送报价人员」，
     // 它自己会先把组装工艺确认掉 —— 所以这一颗退出左侧栏（动作注册与实现照旧保留，
     // Agent / 内部链路仍按名字调用）。
     confirmProcessAndNext: {
@@ -2285,12 +2712,14 @@ aiStart();
       prompt:(payload) => {
         const step = String((payload && payload.step) || '').toLowerCase();
         const partId = String((payload && payload.part_id) || '').trim();
+        if(aiIndustry==='packaging')return step==='process'?'补齐当前包装项目缺失的工艺并汇总路线。':'';
         if (step === 'params') return partId ? `帮我生成 ${partId} 的参数推荐。` : '帮我生成参数推荐。';
         if (step === 'process') return partId ? `帮我生成 ${partId} 的组装工艺。` : '帮我生成组装工艺。';
         return '';
       },
       run: (payload) => {
         const step = String((payload && payload.step) || '').toLowerCase();
+        if(aiIndustry==='packaging' && step!=='process')return {ok:false,error:{code:'packaging-step',message:'包装排模页不生成整机参数；请在排模页保存开料参数，工艺生成使用process步骤。'}};
         // 成本测算属于第 4 阶段（成本页），不再从本步发起 —— 这里只跑参数推荐与组装工艺。
         const labels = { params: '参数推荐', process: '组装工艺' };
         if (!labels[step]) {

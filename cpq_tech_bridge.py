@@ -17,6 +17,7 @@ psycopg、不需要知道库在哪 —— 与登录（cpq_sso）保持同一个�
 **没有本地回落**：连不上库就抛错，绝不假装写成功。
 """
 from __future__ import annotations
+from typing import Optional
 
 import json
 import re
@@ -485,6 +486,9 @@ def _fill_row(columns, values: dict, norm) -> dict:
 
 def _step2_snapshot(result: dict) -> dict:
     """把整机结论摊成 {s2_products: {数据: [行]}, s2_techparams: {数据: [行]}}。"""
+    package=result.get('packaging_package') or {}
+    if isinstance(package,dict) and package.get('industry')=='packaging':
+        return packaging_snapshot(result)
     forms, norm = _forms()
     if not forms:
         return {}
@@ -522,6 +526,10 @@ def _step2_snapshot(result: dict) -> dict:
         row = _fill_row(columns, values, norm)
         if row:
             snapshot[sid] = {"数据": [row]}
+    package=result.get('packaging_package') or {}
+    if isinstance(package,dict) and package.get('industry')=='packaging':
+        projected=packaging_snapshot(result)
+        snapshot.update({key:projected[key] for key in PACKAGING_SNAPSHOT_SECTIONS})
     return snapshot
 
 
@@ -573,7 +581,7 @@ def _side_task(user: dict, session_id: str, title: str, customer: str, project_n
     try:
         cpq_wf.sync_card(session_id, user, title=title, customer=customer,
                          project_name=project_name)
-        # 派发方式由调用方（2.2 的「发送至财务」弹窗）决定：role / user / public。
+        # 派发方式由调用方（2.2 的「发送至报价人员」弹窗）决定：role / user / public。
         # 没给就按老行为走：给了人就是指派，否则留空让 cpq_wf 落到该任务的默认角色。
         target_type = (target_type or "").strip() or (
             "user" if str(target_user_id or "").strip() else "")
@@ -615,11 +623,18 @@ def _handoff_key(session_id: str, tech_project_id: str, handoff_kind: str,
 
 
 # 四种回传类型（Spec 5.1）：它们是**同一条**业务命令的四个 kind，不是四套实现。
+# 包装第 8 批把包装成本回传也并进同一条命令（第五个 kind）：它同样是"技术侧把结果
+# 交给报价"，只是快照与落点按包装口径走（见 packaging_snapshot / HANDOFF_KIND）。
 HANDOFF_KINDS = ("cost_to_quote", "cost_to_process", "process_to_quote",
-                 "report_to_quote")
+                 "report_to_quote", "packaging_cost_to_quote")
+# 包装成本回传的 kind（与 packaging_handoff.HANDOFF_KIND 同值；这里不 import
+# tech_app，避免报价侧反向依赖技术工艺 —— Spec §2.1）。
+PACKAGING_HANDOFF_KIND = "packaging_cost_to_quote"
 # 会推进报价第 2 步的两种：成本回传销售 / 工艺经理确认后回传销售。
 # cost_to_process 是支线（只提交给工艺经理复核），report_to_quote 只合并快照。
-_HANDOFF_ADVANCE_KINDS = ("cost_to_quote", "process_to_quote")
+# 包装成本回传与 cost_to_quote 一样推进第 2 步（确认工艺 → 定价）。
+_HANDOFF_ADVANCE_KINDS = ("cost_to_quote", "process_to_quote",
+                          PACKAGING_HANDOFF_KIND)
 # 不往第 2 步快照里写东西的 kind：成本还没定稿，工艺经理复核前不该当成结论回填。
 _HANDOFF_NO_SNAPSHOT_KINDS = ("cost_to_process",)
 # 目标任务的 task_kind：三种回传给销售用 handoff；成本提交复核是既有的支线类型。
@@ -629,6 +644,7 @@ _HANDOFF_LABELS = {
     "cost_to_process": "成本提交工艺经理复核",
     "process_to_quote": "工艺确认后回传销售",
     "report_to_quote": "已发布报告回传销售",
+    PACKAGING_HANDOFF_KIND: "包装成本回传报价",
 }
 
 
@@ -739,20 +755,71 @@ def send_to_finance(user: dict, session_id: str, title: str, customer: str = "",
                     project_name: str = "", note: str = "", payload: dict = None,
                     target_type: str = "", target_role_code: str = "",
                     target_user_id: str = "") -> dict:
-    """技术工艺 2.2 → 财务：工艺与参数已定稿，请到 2.3 做成本测算。
+    """技术工艺 2.2 → 报价人员：工艺与参数已定稿，请到 2.3 做成本测算。
 
-    派发方式与报价助手的转交一致，三种都能选：发给某个角色（默认财务经理）、
+    派发方式与报价助手的转交一致，三种都能选：发给某个角色（默认报价人员）、
     指派给某个人、发布到公共任务池。默认角色只是**没选时**的落点，不是限制 ——
     公司里做这件事的可能不止一个人，让人在弹窗里挑。
     """
     if user.get("role_code") != "process_mgr":
         raise BridgeError(
-            f"只有工艺经理能把工艺发给财务测算；当前是「{user.get('role_name')}」")
-    return _side_task(user, session_id, title, customer, project_name,
+            f"只有工艺经理能把工艺发给报价人员测算；当前是「{user.get('role_name')}」")
+    recipient = None
+    packaging = (((payload or {}).get('tech_cost') or {}).get('requirement') or {}).get('industry') == 'packaging'
+    if target_type == 'user' and packaging:
+        recipient = next((row for row in cpq_auth.list_users()
+                          if str(row.get('user_id')) == str(target_user_id)), None)
+        if (not recipient or recipient.get('role_code') != 'finance_mgr'
+                or recipient.get('status') not in (None, '', 'active')):
+            raise BridgeError('请选择有效的报价人员')
+    result = _side_task(user, session_id, title, customer, project_name,
                       cpq_wf.TASK_KIND_TECH_COST,
                       note or "工艺与整机参数已确认，请做成本测算", payload or {},
                       target_user_id=target_user_id, target_type=target_type,
                       target_role_code=target_role_code)
+    if recipient:
+        result.update(target_username=recipient['username'], target_user_id=str(recipient['user_id']))
+    return result
+
+
+def _repair_missing_packaging_snapshot(conn, existing, result):
+    package=result.get('packaging_package') or {}
+    if not isinstance(package,dict) or package.get('industry')!='packaging':
+        return False
+    session=str(existing.get('target_quote_session_id') or '')
+    snapshot=cpq_wf._snapshot_dict(cpq_wf.step_snapshot(session,TECH_CONFIRM_STEP,conn=conn))
+    if snapshot.get('packaging_package'):
+        return False
+    projected=packaging_snapshot(result)
+    missing={key:projected[key] for key in PACKAGING_SNAPSHOT_SECTIONS if key not in snapshot}
+    if not missing:
+        return False
+    cpq_wf.merge_step_snapshot(session,TECH_CONFIRM_STEP,missing,conn=conn)
+    verify_handoff_snapshot(session,missing,conn=conn)
+    sections=sorted(set(existing.get('snapshot_sections') or []) | set(missing))
+    cpq_wf.update_handoff(conn,existing['handoff_id'],snapshot_sections=sections)
+    existing['snapshot_sections']=sections
+    return True
+
+
+def _finance_completion_card(conn, task_id, user, project_id):
+    if str(user.get('role_code') or '') not in ({'finance_mgr'} | set(cpq_wf.ADMIN_ROLES)):
+        raise BridgeError('只有报价人员或管理员可以完成报价人员任务并回传报价')
+    tid=_int_or_none(task_id)
+    if tid is None:
+        raise BridgeError('报价人员完成任务编号无效')
+    row=cpq_auth._exec(conn,'SELECT task_kind, payload, card_id, status, claimed_by_user_id FROM cpq_wf_task WHERE task_id = %s',(tid,)).fetchone()
+    if not row or str(row[0] or '') != 'tech_cost':
+        raise BridgeError('报价人员回传只能完成真实的成本测算任务')
+    payload=cpq_wf._payload_of(row[1])
+    if str((payload.get('tech_cost') or {}).get('project_id') or '') != str(project_id):
+        raise BridgeError('报价人员完成任务不属于本技术项目')
+    if str(row[3] or '') not in ('claimed','completed') or row[4] is None:
+        raise BridgeError('请先领取本项目的有效报价人员任务，不能完成未领取或已撤销任务')
+    if str(row[3])=='completed' and _int_or_none(row[4]) != _int_or_none(user.get('user_id')) \
+            and str(user.get('role_code') or '') not in cpq_wf.ADMIN_ROLES:
+        raise BridgeError('已完成报价人员任务的领取人不是当前用户')
+    return int(row[2])
 
 
 def send_to_quote(user: dict, session_id: str, title: str, customer: str = "",
@@ -800,16 +867,20 @@ def send_to_quote(user: dict, session_id: str, title: str, customer: str = "",
     handoff_kind = str(handoff_kind or "").strip() or "cost_to_quote"
     if handoff_kind not in HANDOFF_KINDS:
         raise BridgeError(f"回传类型无效：{handoff_kind}")
-    # 成本测算改由财务经理做（2.3），所以回传报价这一步现在是他的动作；
+    # 成本测算改由报价人员做（2.3），所以回传报价这一步现在是他的动作；
     # 工艺经理仍然放行 —— 老流程（没有 2.3 的项目）还得走得通。
     if user.get("role_code") not in ("finance_mgr", "process_mgr"):
         raise BridgeError(
-            f"只有财务经理或工艺经理能确认并发送至报价；当前是「{user.get('role_name')}」")
+            f"只有报价人员或工艺经理能确认并发送至报价；当前是「{user.get('role_name')}」")
     session_id = (session_id or "").strip()
     if not session_id:
         raise BridgeError("缺少会话 ID")
     result = result or {}
     report = report or {}
+    # 包装口径的两道拒绝必须在**任何写之前**：非包装结果、成本仍有缺口都不许落任务
+    # （Spec §2.3 / §4.3）。三个原行业的四种 kind 不走这条分支。
+    if handoff_kind == PACKAGING_HANDOFF_KIND:
+        _guard_packaging_result(result)
     # 技术项目号（溯源用）与报价会话号（真正落点）是两回事，不要混用。
     tech_project_id = session_id
     result_version = str(result_version or "").strip()
@@ -822,6 +893,12 @@ def send_to_quote(user: dict, session_id: str, title: str, customer: str = "",
 
     new_session_id = ""
     try:
+        completion_task_id=str(result.get('completion_task_id') or '').strip()
+        completion_card_id=None
+        if completion_task_id:
+            if handoff_kind != 'cost_to_quote':
+                raise BridgeError('报价人员完成任务身份只允许用于成本回传报价')
+            completion_card_id=_finance_completion_card(conn,completion_task_id,user,tech_project_id)
         # ① 落点由业务实例号唯一裁决（批次 6）：候选 → decide → linked / 抛错 / 新建。
         #    task / session 两条老线索仍作候选来源（老卡片没有实例号时照样认回原卡），
         #    但"都没有就静默新建"这条老路已经拆掉 —— 没有明确的新建确认与原因，一律拒绝。
@@ -852,6 +929,8 @@ def send_to_quote(user: dict, session_id: str, title: str, customer: str = "",
         # ② 幂等键 + 交接记录占位：唯一约束才是"谁说了算"的裁判，不是先 SELECT 再 INSERT。
         key = handoff_key_of(handoff_kind, source_task_id, tech_project_id,
                              result_version, quote_session_id)
+        if completion_task_id:
+            key += '|completion:'+completion_task_id
         # 老键（批次 3 之前的四元组）逐字照旧算一遍：它只作**迁移期线索** —— 老任务
         # 把它写在 payload.handoff_key 里，记进本次 payload 就能按老键查回来；新记录的
         # 幂等一律以 cpq_wf_handoff 为准。
@@ -861,7 +940,7 @@ def send_to_quote(user: dict, session_id: str, title: str, customer: str = "",
         handoff_id = cpq_wf._new_id(conn)
         created = cpq_wf.insert_handoff_placeholder(
             conn, handoff_id, key, handoff_kind,
-            source_project_id=tech_project_id, source_task_id=source_task_id,
+            source_project_id=tech_project_id, source_task_id=completion_task_id or source_task_id,
             source_result_version=result_version,
             target_quote_session_id=quote_session_id,
             created_by_user_id=_int_or_none(user.get("user_id")),
@@ -871,8 +950,13 @@ def send_to_quote(user: dict, session_id: str, title: str, customer: str = "",
             existing = cpq_wf.find_handoff(conn, key)
             if not existing:
                 raise BridgeError("回传记录读取失败，请稍后重试")
-            out = _reuse_handoff_outcome(conn, existing, source_task_id, linked_by)
-            conn.rollback()
+            repaired=_repair_missing_packaging_snapshot(conn,existing,result)
+            out = _reuse_handoff_outcome(conn, existing, completion_task_id or source_task_id, linked_by)
+            if repaired:
+                conn.commit()
+                out['snapshot_repaired']=True
+            else:
+                conn.rollback()
             return out
 
         # ③ 落点卡片：新建会话这条路的卡片也必须在同一事务里建（回滚要一起没）
@@ -899,23 +983,35 @@ def send_to_quote(user: dict, session_id: str, title: str, customer: str = "",
         # 放在完成第 2 步之前：complete_step 会把「本人领取的其它 claimed 任务」一并收尾，
         # 先关掉这里才能如实报出 closed / already。
         src_info = cpq_wf.close_source_task(
-            conn, source_task_id, user,
+            conn, completion_task_id or source_task_id, user,
             comment=f"技术工艺{_HANDOFF_LABELS.get(handoff_kind, '回传报价')}："
-                    f"来源待办已随本次交接完成")
+                    f"来源待办已随本次交接完成",
+            allow_packaging_delegate=(handoff_kind == PACKAGING_HANDOFF_KIND),
+            expected_card_id=completion_card_id or card["card_id"])
 
         # ⑤ 第 2 步：只进不退；快照**只合并**（老键保留、同名覆盖），绝不整份覆盖 ——
         # 第 2 步里还有别人填过的东西（s1_basic 之类），一次回传不该把它们抹掉。
-        fresh = {} if handoff_kind in _HANDOFF_NO_SNAPSHOT_KINDS else _step2_snapshot(result)
+        if handoff_kind == PACKAGING_HANDOFF_KIND:
+            # 包装的第 2 步快照走专用投影：盒型 / 参数 / BOM / 路线 / 成本 / 缺口全带上，
+            # 外加完整整包（原样保真），不让包装数据在报价卡片上只剩一句 note。
+            fresh = packaging_snapshot(result)
+        elif handoff_kind in _HANDOFF_NO_SNAPSHOT_KINDS:
+            fresh = {}
+        else:
+            fresh = _step2_snapshot(result)
         if report:
             fresh = _merge_report_snapshot(fresh, report)
         returned_sections = sorted(fresh.keys())
         snapshot = cpq_wf._snapshot_dict(
             cpq_wf.step_snapshot(quote_session_id, TECH_CONFIRM_STEP, conn=conn))
+        if fresh.get('packaging_package') and (fresh.get('s2_products') or {}).get('数据'):
+            from cpq_cost_receive import merge_product_rows
+            fresh['s2_products']['数据']=merge_product_rows((snapshot.get('s2_products') or {}).get('数据') or [],fresh['s2_products']['数据'][0])
         snapshot.update(fresh)
         current_step = int(card.get("current_step") or 1)
         if handoff_kind in _HANDOFF_ADVANCE_KINDS and current_step <= TECH_CONFIRM_STEP:
-            # 代技术侧完成报价第 2 步「工艺确认」。成本拆给财务之后，点这一下的可能是
-            # 财务经理，而第 2 步在报价里归工艺经理 —— 开头已经按「财务经理 / 工艺经理」
+            # 代技术侧完成报价第 2 步「工艺确认」。成本拆给报价人员之后，点这一下的可能是
+            # 报价人员，而第 2 步在报价里归工艺经理 —— 开头已经按「报价人员 / 工艺经理」
             # 鉴过权，这里把代办角色显式写出来，由 cpq_wf 校验它确实属于这一步。
             outcome = cpq_wf.complete_step(
                 quote_session_id, TECH_CONFIRM_STEP, user,
@@ -938,9 +1034,16 @@ def send_to_quote(user: dict, session_id: str, title: str, customer: str = "",
             need_handoff = False
             next_role_code = next_role_name = ""
 
+        # 在同一事务中核对真正落进报价卡片的段，不能仅凭待写键名就记录
+        # snapshot_sections 并派任务。大包若被截断，必须整体回滚。
+        verify_handoff_snapshot(quote_session_id, fresh, conn=conn)
+
         # ⑥ 目标任务：create-or-reuse 沿用批次 2 的同类复用规则；payload 带完整技术结果
         payload = {
             "tech_result": result,
+            # 待确认标记（Spec §2.4）：工艺回传的是**待确认结果**，不是可直接用的价格；
+            # 报价侧只提示销售确认，绝不自动替换产品行与价格。
+            "needs_confirmation": True,
             "report": report,
             "handoff_id": str(handoff_id),
             "handoff_key": key,
@@ -950,10 +1053,15 @@ def send_to_quote(user: dict, session_id: str, title: str, customer: str = "",
             "result_version": result_version,
             "source_project_id": tech_project_id,
             "source_task_id": str(source_task_id or ""),
+            "completion_task_id": completion_task_id,
             "source_task_no": source_task_no,
             "tech_project_id": tech_project_id,
             "quote_session_id": quote_session_id,
         }
+        if handoff_kind == PACKAGING_HANDOFF_KIND:
+            # 任务 payload 带整包：不能只有任务卡没有业务数据（Spec §4.3）。
+            payload["packaging_package"] = (fresh.get("packaging_package")
+                                            or _packaging_package_of(result))
         target = _handoff_target(source, task_kind, target_type, target_role_code,
                                  target_user_id)
         sent = cpq_wf.send_task(
@@ -999,6 +1107,19 @@ def send_to_quote(user: dict, session_id: str, title: str, customer: str = "",
         business_case_id=resolved_case_id, candidates=candidates, recovery=recovery)
 
 
+def verify_handoff_snapshot(session_id: str, sections: dict, *, conn) -> None:
+    """回传事务内读回快照；缺段或内容仍是旧值都拒绝派发任务。"""
+    if not sections:
+        return
+    saved = cpq_wf._snapshot_dict(cpq_wf.step_snapshot(session_id, TECH_CONFIRM_STEP, conn=conn))
+    missing = [key for key in sections if key not in saved]
+    if missing:
+        raise BridgeError("报价卡片快照写入不完整，未派发任务；缺少：%s" % "、".join(missing))
+    stale = [key for key, value in sections.items() if saved.get(key) != value]
+    if stale:
+        raise BridgeError("报价卡片快照读回与本次交接包不一致，未派发任务；涉及：%s" % "、".join(stale))
+
+
 def _step_name(card) -> str:
     """卡片当前所处步骤的中文名。"""
     return dict((s[0], s[1]) for s in cpq_wf.QUOTE_STEPS).get(
@@ -1012,6 +1133,145 @@ def _commit_card_steps(conn, card, user) -> dict:
                     "技术工艺推送：前置步骤在技术工艺流程中已完成")
     cpq_wf._commit(conn)
     return card
+
+
+#: 包装第 2 步快照的栏目（Spec §4.3）：盒型 / 参数 / BOM / 路线 / 成本不能丢。
+PACKAGING_SNAPSHOT_SECTIONS = ("s2_products", "s2_packaging", "s2_packaging_cost", "packaging_package")
+
+
+def _packaging_package_of(result: dict) -> dict:
+    """回传正文里的整包：``bridge_result`` 给的是 ``packaging_package``；直接传整包时就是它自己。"""
+    package = (result or {}).get("packaging_package")
+    if isinstance(package, dict) and package:
+        return package
+    return dict(result or {})
+
+
+def _waiver_covers(waiver, codes) -> bool:
+    """放行留痕是否**合法**（Spec 批 12 §3.1）：三个人工字段非空 + 覆盖这份包的缺口码。
+
+    留痕不是"有就行"的通行证：`by` / `at` / `reason` 去空白后必须非空；包里能逐条列举缺口码时
+    `codes` 必须**全覆盖**（超集）；包里只抬了 `has_gaps` 没有逐条码时（技术侧允许这种包），
+    `codes` 允许为空。只作用于这一份包 —— 新出现的缺口不在 `codes` 里，照旧拒绝。
+    """
+    if not isinstance(waiver, dict):
+        return False
+    for key in ("by", "at", "reason"):
+        if not str(waiver.get(key) or "").strip():
+            return False
+    if not codes:
+        return True
+    covered = {str(item or "").strip() for item in (waiver.get("codes") or [])}
+    covered.discard("")
+    return all(str(code) in covered for code in codes)
+
+
+def _guard_packaging_result(result: dict) -> Optional[dict]:
+    """包装口径的两道拒绝（Spec §2.3 / §4.3）：非包装、成本仍有缺口 —— 缺口包带**合法留痕**时放行。
+
+    必须在任何写之前调用 —— 被拒绝的回传不许建任务、不许留半完成状态。
+    放行时返回那份留痕（Spec 批 12 §3.1，落点从 `payload["tech_result"]["gap_waiver"]` 读得到
+    "为什么带缺口也放行了"）；没有缺口、或照旧被拒绝时返回 None / 抛 BridgeError。
+    """
+    result = result or {}
+    if str(result.get("industry") or "").strip() != "packaging":
+        raise BridgeError(
+            "包装成本回传只接受 industry=packaging 的技术结果；"
+            f"当前是「{str(result.get('industry') or '未标明')}」。"
+            "三个原行业的成本回传请用 cost_to_quote。")
+    package = _packaging_package_of(result)
+    cost = package.get("cost") or result.get("cost") or {}
+    gaps = list(cost.get("gaps") or package.get("gaps") or result.get("gaps") or [])
+    if cost.get("has_gaps") or gaps:
+        codes = []
+        for item in gaps:
+            code = str((item or {}).get("code") or "").strip() if isinstance(item, dict) else ""
+            if code and code not in codes:
+                codes.append(code)
+        waiver = result.get("gap_waiver")
+        if _waiver_covers(waiver, codes):
+            return dict(waiver)
+        named = "、".join(codes) or "未标明缺口"
+        raise BridgeError(f"成本仍有缺口（{named}），不能落成正式报价；"
+                          "请先补齐，或由报价人员/工艺写明原因走放行留痕后再回传。")
+    return None
+
+
+def packaging_snapshot(result: dict) -> dict:
+    """包装专用第 2 步快照：盒型 + 参数 + 数量 + 场景 / 成本分项 + 缺口数 + 成本版本 /
+    完整整包（原样保真，供历史与看板重建）。三行业不走这条分支（Spec §4.3）。"""
+    package = _packaging_package_of(result)
+    requirement = package.get("requirement") or {}
+    box = package.get("box_type") or {}
+    params = package.get("params") or {}
+    cost = package.get("cost") or {}
+    source = package.get("source") or {}
+    gaps = list(cost.get("gaps") or package.get("gaps") or [])
+    box_code = (str(box.get("confirmed_box_type") or "").strip()
+                or str(requirement.get("box_type") or "").strip())
+    packaging_row = {
+        "行业": "包装",
+        "盒型": box_code,
+        "盒型状态": str(box.get("decision") or ""),
+        "闭合方式": requirement.get("closure_type") or params.get("closure_type") or "",
+        "内长": params.get("inner_length"), "内宽": params.get("inner_width"),
+        "内高": params.get("inner_height"),
+        "配合间隙": params.get("fit_clearance"),
+        "面纸克重": requirement.get("face_paper_gsm"),
+        "V槽": requirement.get("v_groove"),
+        "报价数量": requirement.get("quote_quantity"),
+        "场景": str(source.get("scenario_code") or "default"),
+        "需求单号": str(source.get("requirement_no") or ""),
+        "成本结果版本": str(source.get("result_version") or package.get("result_version") or ""),
+    }
+    cost_row = {
+        "单件总成本": "%.2f" % float(cost.get("total_cost") or 0.0),
+        "小计": "%.2f" % float(cost.get("subtotal") or 0.0),
+        "材料": "%.2f" % float(cost.get("material_total") or 0.0),
+        "工艺": "%.2f" % float(cost.get("process_total") or 0.0),
+        "人工": "%.2f" % float(cost.get("labor_total") or 0.0),
+        "工装": "%.2f" % float(cost.get("tooling_total") or 0.0),
+        "包装": "%.2f" % float(cost.get("packaging_total") or 0.0),
+        "运输": "%.2f" % float(cost.get("freight_total") or 0.0),
+        "损耗": "%.2f" % float(cost.get("loss_amount") or 0.0),
+        "缺口数": len(gaps),
+        "成本引擎版本": str(cost.get("engine_version") or ""),
+        "成本档位": str(cost.get("cost_profile") or ""),
+        "是否含缺口": bool(cost.get("has_gaps")),
+    }
+    from cpq_cost_contract import cost_fields
+    fields=cost_fields({'packaging_package':package})
+    if cost.get('cost_profile')=='detail_sheet/1':
+        cost_row={
+            '单件总成本': '%.2f' % fields['unit_cost'] if fields['unit_cost'] is not None else None,
+            '材料':'%.2f' % fields['material_cost'] if fields['material_cost'] is not None else None,
+            '加工':'%.2f' % fields['processing_cost'] if fields['processing_cost'] is not None else None,
+            '其他费用':'%.2f' % fields['other_cost'] if fields['other_cost'] is not None else None,
+            '报价数量':fields['quantity'],'整单成本':fields['order_total_cost'],
+            '币种':fields['currency'],'成本结果版本':fields['cost_result_version'],
+            '成本指纹':fields['cost_fingerprint'],'缺口数':fields['gap_count'],
+            '成本状态':fields['cost_status'],'成本档位':fields['cost_profile']}
+    from cpq_quote_workspace import product_cost_fields,technical_fields,cost_fingerprint
+    return {
+        "s2_products": {"kind": "table", "title": "包装产品信息", "数据": [{
+            "产品系列": "包装", "产品型号": box_code, "成品编码": (result.get('material') or {}).get('number') or box_code,
+            "成品描述": requirement.get("packaging_product_name") or requirement.get("title") or "包装产品",
+            "数量": fields['quantity'],
+            "币种": requirement.get("currency") or cost.get("currency") or "",
+            "基础成本": fields['unit_cost'], "是否成本测算": "是",
+            "成本指纹":fields['cost_fingerprint'],"成本状态":fields['cost_status'],
+            "成本结果版本": source.get("result_version") or package.get("result_version") or "",
+            "成本有缺口": bool(cost.get("has_gaps") or gaps),
+            **product_cost_fields(package),
+        }]},
+        "s2_techparams": {"kind":"table","title":"产品技术参数（沿用·仅确认）","数据":[technical_fields(package)]},
+        "packaging_cost_fingerprint":cost_fingerprint(package),
+        "s2_packaging": {"kind": "packaging", "title": "包装：盒型与参数",
+                         "数据": [packaging_row]},
+        "s2_packaging_cost": {"kind": "packaging", "title": "包装：成本构成",
+                              "数据": [cost_row]},
+        "packaging_package": package,
+    }
 
 
 def _merge_report_snapshot(snapshot: dict, report: dict) -> dict:
@@ -1029,6 +1289,11 @@ def _merge_report_snapshot(snapshot: dict, report: dict) -> dict:
         "结论": report.get("conclusion") or "",
         "报告链接": report.get("report_url") or "",
     }]}
+    if merged.get('packaging_package'):
+        import copy
+        merged['s2_products']=copy.deepcopy(merged.get('s2_products') or {})
+        for row in merged['s2_products'].get('数据') or []:
+            row.update({'工艺报告编号':report.get('report_no') or '', '工艺报告版本':report.get('version') or ''})
     return merged
 
 
@@ -1192,7 +1457,7 @@ def return_to_process(user: dict, session_id: str, title: str, customer: str = "
     """
     if user.get("role_code") != "finance_mgr":
         raise BridgeError(
-            f"只有财务经理能提交成本结果给工艺经理；当前是「{user.get('role_name')}」")
+            f"只有报价人员能提交成本结果给工艺经理；当前是「{user.get('role_name')}」")
     package = dict(payload or {})
     if source_task_id:
         package.setdefault("source_task_id", str(source_task_id))

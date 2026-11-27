@@ -19,10 +19,12 @@ IF NOT EXISTS`，与 cpq_auth.py 同套路。
 """
 from __future__ import annotations
 
+import json
 import os
 import pathlib
 import re
 import sqlite3
+from datetime import datetime
 from typing import Any, Optional
 
 import cpq_db
@@ -34,6 +36,12 @@ SCHEMA = (os.getenv("CPQ_KB_SCHEMA") or "cpq_kb").strip() or "cpq_kb"
 class KbUnavailable(RuntimeError):
     """PG 连不上 / schema 或表缺失。不回落空表，直接让调用方报错。"""
 
+
+#: 数据来源分层（Spec §3）：demo = 演示基线；workbook = 权威工作簿规则；
+#: dwg_confirmed = 真实 DWG 解析 + 人工确认；unknown = 历史入库未分类（生产预检据此阻断）。
+SOURCE_TYPES = ("demo", "workbook", "dwg_confirmed", "unknown")
+#: 人工复核状态闭集（与 kb_packaging_cost_formula.review_status 的 CHECK 一致）。
+REVIEW_STATUSES = ("draft", "reviewed", "retired")
 
 KB_TABLES = (
     "kb_component",
@@ -56,6 +64,28 @@ KB_TABLES = (
     "kb_supplier_capability",
     "kb_cost_rate",
     "kb_cost_factor",
+    # 包装扩展表（包装第 3 批）；前 20 张的名字与顺序是快照契约，不得变动。
+    "kb_packaging_box_type",
+    "kb_packaging_part_template",
+    "kb_packaging_process_template",
+    "kb_packaging_insert_accessory",
+    "kb_packaging_cost_formula",
+    "kb_packaging_logistics_rule",
+    "kb_packaging_match_weight",
+    # 第 2 批（上线闭环）补齐：本地 da_schema.sql 有、PG 快照此前没有的两张包装表。
+    # 缺这两张 → 走 PG 快照的 34 上它们永远是空的（kb_repo.py:928/936 在读）。
+    "kb_packaging_cost_content",
+    "kb_packaging_tooling_rule",
+    # 逆向快速报价（批 1）：案例库的有效期口径 / 阈值等配置，一行一个 key 的 JSON。
+    # 只能追加：前面所有表的相对顺序是快照契约（同名单测 a2 冻结）。
+    "kb_quick_quote_config",
+    # 逆向快速报价（批 2）：相似案例检索的相似度权重 / 容差口径，一行一个维度。
+    # 读不到或表为空 → `load_weights()` 直接报错（不回落代码里的种子）。
+    "kb_quick_quote_match_weight",
+    # 逆向快速报价（批 3）：字段差异价规则（面纸 +50g 贵多少、烫金加一项贵多少）。
+    # 读不到或表为空 → `cpq_quick_quote_workspace.load_rules()` 直接报错（不编价）。
+    # 只能追加：前面所有表的相对顺序是快照契约（见 tests/test_packaging_kb_authoritative_rollout_red.py）。
+    "kb_quick_quote_delta_rule",
 )
 
 # 每张表的业务主键（ON CONFLICT 的目标）。取值与 da_schema.sql 的
@@ -81,6 +111,18 @@ KB_KEYS = {
     "kb_supplier_capability": ("cap_id",),
     "kb_cost_rate": ("rate_code",),
     "kb_cost_factor": ("factor_code",),
+    "kb_packaging_box_type": ("box_type_code",),
+    "kb_packaging_part_template": ("part_code",),
+    "kb_packaging_process_template": ("box_type_code", "part_code", "seq"),
+    "kb_packaging_insert_accessory": ("accessory_code",),
+    "kb_packaging_cost_formula": ("formula_code",),
+    "kb_packaging_logistics_rule": ("rule_code",),
+    "kb_packaging_match_weight": ("dimension",),
+    "kb_packaging_cost_content": ("content_code",),
+    "kb_packaging_tooling_rule": ("tooling_code",),
+    "kb_quick_quote_config": ("key",),
+    "kb_quick_quote_match_weight": ("dimension",),
+    "kb_quick_quote_delta_rule": ("rule_code",),
 }
 
 # 单项也必须写成 1-元组 ("x",)：少了那个逗号就退化成字符串，ON CONFLICT ("c","o",...)
@@ -115,7 +157,8 @@ _DDL_TEMPLATE = [
     owner               text,
     created_by          text,
     created_at          text,
-    updated_at          text
+    updated_at          text,
+    industry            text   -- 行业键；空/NULL = 通用（任何行业可见），见 docs/specs/packaging-knowledge-base-mock-seed.md 2.1
 );""",
     f"""CREATE TABLE IF NOT EXISTS {{schema}}.kb_component_param (
     param_id        bigserial PRIMARY KEY,
@@ -187,13 +230,15 @@ _DDL_TEMPLATE = [
     note                text,
     status              text NOT NULL DEFAULT 'active'
                         CHECK (status IN ('active', 'deprecated')),
+    industry            text,  -- 行业键；空/NULL = 通用（任何行业可见），见 docs/specs/packaging-knowledge-base-mock-seed.md 2.1
     UNIQUE (standard_no, designation)
 );""",
     f"""CREATE TABLE IF NOT EXISTS {{schema}}.kb_equipment_class (
     class_code      text PRIMARY KEY,                  -- EQC-CNC-VMC
     name            text NOT NULL,
     category        text,
-    note            text
+    note            text,
+    industry            text   -- 行业键；空/NULL = 通用（任何行业可见），见 docs/specs/packaging-knowledge-base-mock-seed.md 2.1
 );""",
     f"""CREATE TABLE IF NOT EXISTS {{schema}}.kb_equipment (
     equipment_id            text PRIMARY KEY,
@@ -211,7 +256,8 @@ _DDL_TEMPLATE = [
     status                  text NOT NULL DEFAULT 'active'
                             CHECK (status IN ('active', 'maintenance', 'retired')),
     note                    text,
-    updated_at              text
+    updated_at              text,
+    industry            text   -- 行业键；空/NULL = 通用（任何行业可见），见 docs/specs/packaging-knowledge-base-mock-seed.md 2.1
 );""",
     f"""CREATE TABLE IF NOT EXISTS {{schema}}.kb_process_step (
     step_code               text PRIMARY KEY,          -- PS-MILL-ROUGH
@@ -239,7 +285,8 @@ _DDL_TEMPLATE = [
                             CHECK (status IN ('draft', 'active', 'deprecated')),
     note                    text,
     created_at              text,
-    updated_at              text
+    updated_at              text,
+    industry            text   -- 行业键；空/NULL = 通用（任何行业可见），见 docs/specs/packaging-knowledge-base-mock-seed.md 2.1
 );""",
     f"""CREATE TABLE IF NOT EXISTS {{schema}}.kb_process_param_template (
     tpl_id          bigserial PRIMARY KEY,
@@ -266,7 +313,8 @@ _DDL_TEMPLATE = [
     status              text NOT NULL DEFAULT 'active'
                         CHECK (status IN ('draft', 'active', 'deprecated')),
     created_at          text,
-    updated_at          text
+    updated_at          text,
+    industry            text   -- 行业键；空/NULL = 通用（任何行业可见），见 docs/specs/packaging-knowledge-base-mock-seed.md 2.1
 );""",
     f"""CREATE TABLE IF NOT EXISTS {{schema}}.kb_process_route_step (
     route_code      text NOT NULL REFERENCES {{schema}}.kb_process_route(route_code) ON DELETE CASCADE,
@@ -287,7 +335,8 @@ _DDL_TEMPLATE = [
     sampling_rule       text,
     acceptance_criteria text,
     cost_per_item       double precision,
-    note                text
+    note                text,
+    industry            text   -- 行业键；空/NULL = 通用（任何行业可见），见 docs/specs/packaging-knowledge-base-mock-seed.md 2.1
 );""",
     f"""CREATE TABLE IF NOT EXISTS {{schema}}.kb_material (
     material_code       text PRIMARY KEY,              -- MAT-STL-Q235
@@ -305,7 +354,8 @@ _DDL_TEMPLATE = [
                         CHECK (status IN ('draft', 'active', 'deprecated')),
     note                text,
     created_at          text,
-    updated_at          text
+    updated_at          text,
+    industry            text   -- 行业键；空/NULL = 通用（任何行业可见），见 docs/specs/packaging-knowledge-base-mock-seed.md 2.1
 );""",
     f"""CREATE TABLE IF NOT EXISTS {{schema}}.kb_material_property (
     prop_id         bigserial PRIMARY KEY,
@@ -348,7 +398,8 @@ _DDL_TEMPLATE = [
     status          text NOT NULL DEFAULT 'active'
                     CHECK (status IN ('active', 'blacklist', 'inactive')),
     note            text,
-    updated_at      text
+    updated_at      text,
+    industry            text   -- 行业键；空/NULL = 通用（任何行业可见），见 docs/specs/packaging-knowledge-base-mock-seed.md 2.1
 );""",
     f"""CREATE TABLE IF NOT EXISTS {{schema}}.kb_supplier_capability (
     cap_id          bigserial PRIMARY KEY,
@@ -380,7 +431,9 @@ _DDL_TEMPLATE = [
     effective_to    text,
     source          text,
     approved_by     text,
-    note            text
+    note            text,
+    industry            text,  -- 行业键；空/NULL = 通用（任何行业可见），见 docs/specs/packaging-knowledge-base-mock-seed.md 2.1
+    minimum_charge  double precision   -- 最低收费（元）；NULL/0 = 不设门槛
 );""",
     f"""CREATE TABLE IF NOT EXISTS {{schema}}.kb_cost_factor (
     factor_code     text PRIMARY KEY,
@@ -393,9 +446,307 @@ _DDL_TEMPLATE = [
     effective_from  text NOT NULL,
     effective_to    text,
     source          text,
-    note            text
-);"""
-]
+    note            text,
+    industry            text   -- 行业键；空/NULL = 通用（任何行业可见），见 docs/specs/packaging-knowledge-base-mock-seed.md 2.1
+);""",
+    f"""CREATE TABLE IF NOT EXISTS {{schema}}.kb_packaging_box_type (
+    box_type_code         text PRIMARY KEY,
+    name                  text NOT NULL,
+    name_en               text,
+    family                text,
+    size_l_min            double precision,
+    size_l_max            double precision,
+    size_w_min            double precision,
+    size_w_max            double precision,
+    size_h_min            double precision,
+    size_h_max            double precision,
+    fit_clearance         double precision,
+    grey_board_thickness  text,
+    face_paper_gsm        text,
+    closure_type          text,
+    part_count            bigint,
+    v_groove              text,
+    hand_mount_ratio      text,
+    standard_seconds      double precision,
+    automation_level      text,
+    moq                   bigint,
+    sample_lead_days      bigint,
+    mass_lead_days        bigint,
+    load_kg               double precision,
+    standard_cost         double precision,
+    standardization_level text,
+    applicable_industries text,
+    business_status       text,
+    industry              text NOT NULL DEFAULT 'packaging',
+    source_type         text NOT NULL DEFAULT 'unknown'
+                        CHECK (source_type IN ('demo', 'workbook', 'dwg_confirmed', 'unknown')),
+    source_ref          text,
+    source_sha256       text,
+    parser_version      text,
+    confirmed_by        text,
+    confirmed_at        text,
+    source                text,
+    version               text,
+    effective_from        text,
+    status                text NOT NULL DEFAULT 'active',
+    created_at            text,
+    updated_at            text
+);""",
+    f"""CREATE TABLE IF NOT EXISTS {{schema}}.kb_packaging_part_template (
+    part_code          text PRIMARY KEY,
+    box_type_code      text REFERENCES {{schema}}.kb_packaging_box_type(box_type_code) ON DELETE CASCADE,
+    seq                bigint,
+    name               text,
+    component          text,
+    material           text,
+    quantity           bigint,
+    size_expr          text,
+    size_length_expr   text,
+    size_width_expr    text,
+    size_height_expr   text,
+    sample_value       text,
+    key_process        text,
+    is_optional        bigint NOT NULL DEFAULT 0 CHECK (is_optional IN (0, 1)),
+    note               text,
+    industry           text NOT NULL DEFAULT 'packaging',
+    source_type         text NOT NULL DEFAULT 'unknown'
+                        CHECK (source_type IN ('demo', 'workbook', 'dwg_confirmed', 'unknown')),
+    source_ref          text,
+    source_sha256       text,
+    parser_version      text,
+    confirmed_by        text,
+    confirmed_at        text,
+    source             text,
+    version            text,
+    effective_from     text,
+    status             text NOT NULL DEFAULT 'active',
+    created_at         text,
+    updated_at         text
+);""",
+    f"""CREATE TABLE IF NOT EXISTS {{schema}}.kb_packaging_process_template (
+    box_type_code      text NOT NULL REFERENCES {{schema}}.kb_packaging_box_type(box_type_code) ON DELETE CASCADE,
+    part_code          text NOT NULL,
+    seq                bigint NOT NULL,
+    step_name          text,
+    workstation        text,
+    work_content       text,
+    standard_seconds   double precision,
+    automation         text,
+    control_point      text,
+    parallel_ok        bigint,
+    industry           text NOT NULL DEFAULT 'packaging',
+    source_type         text NOT NULL DEFAULT 'unknown'
+                        CHECK (source_type IN ('demo', 'workbook', 'dwg_confirmed', 'unknown')),
+    source_ref          text,
+    source_sha256       text,
+    parser_version      text,
+    confirmed_by        text,
+    confirmed_at        text,
+    source             text,
+    version            text,
+    effective_from     text,
+    status             text NOT NULL DEFAULT 'active',
+    created_at         text,
+    updated_at         text,
+    PRIMARY KEY (box_type_code, part_code, seq)
+);""",
+    f"""CREATE TABLE IF NOT EXISTS {{schema}}.kb_packaging_insert_accessory (
+    accessory_code      text PRIMARY KEY,
+    name                text NOT NULL,
+    material            text,
+    thickness_spec      text,
+    forming             text,
+    tooling_cost        double precision,
+    unit_cost_min       double precision,
+    unit_cost_max       double precision,
+    eco_attr            text,
+    applicable_category text,
+    moq                 bigint,
+    note                text,
+    industry            text NOT NULL DEFAULT 'packaging',
+    source_type         text NOT NULL DEFAULT 'unknown'
+                        CHECK (source_type IN ('demo', 'workbook', 'dwg_confirmed', 'unknown')),
+    source_ref          text,
+    source_sha256       text,
+    parser_version      text,
+    confirmed_by        text,
+    confirmed_at        text,
+    source              text,
+    version             text,
+    effective_from      text,
+    status              text NOT NULL DEFAULT 'active',
+    created_at          text,
+    updated_at          text
+);""",
+    f"""CREATE TABLE IF NOT EXISTS {{schema}}.kb_packaging_cost_formula (
+    formula_code        text PRIMARY KEY,
+    cost_category       text,
+    process_code        text,
+    rate_code           text,
+    expression          text,
+    minimum_charge      double precision,
+    quantity_basis      text,
+    amortization_basis  text,
+    loss_scope          text,
+    rounding            text,
+    source_ref          text,
+    formula_version     text,
+    review_status       text NOT NULL DEFAULT 'draft'
+                        CHECK (review_status IN ('draft', 'reviewed', 'retired')),
+    industry            text NOT NULL DEFAULT 'packaging',
+    source_type         text NOT NULL DEFAULT 'unknown'
+                        CHECK (source_type IN ('demo', 'workbook', 'dwg_confirmed', 'unknown')),
+    source_sha256       text,
+    parser_version      text,
+    confirmed_by        text,
+    confirmed_at        text,
+    source              text,
+    version             text,
+    effective_from      text,
+    status              text NOT NULL DEFAULT 'active',
+    created_at          text,
+    updated_at          text
+);""",
+    f"""CREATE TABLE IF NOT EXISTS {{schema}}.kb_packaging_logistics_rule (
+    rule_code          text PRIMARY KEY,
+    units_per_carton   bigint,
+    carton_size        text,
+    pallet_qty         bigint,
+    units_per_pallet   bigint,
+    shipping_mode      text,
+    min_freight        double precision,
+    loading_rate       text,
+    quantity_tier      text,
+    refund_condition   text,
+    note               text,
+    industry           text NOT NULL DEFAULT 'packaging',
+    source_type         text NOT NULL DEFAULT 'unknown'
+                        CHECK (source_type IN ('demo', 'workbook', 'dwg_confirmed', 'unknown')),
+    source_ref          text,
+    source_sha256       text,
+    parser_version      text,
+    confirmed_by        text,
+    confirmed_at        text,
+    source             text,
+    version            text,
+    effective_from     text,
+    status             text NOT NULL DEFAULT 'active',
+    created_at         text,
+    updated_at         text
+);""",
+    f"""CREATE TABLE IF NOT EXISTS {{schema}}.kb_packaging_match_weight (
+    dimension          text PRIMARY KEY
+                       CHECK (dimension IN ('size_range', 'fit_clearance', 'face_paper_gsm',
+                                            'closure_type', 'v_groove')),
+    weight             double precision,
+    hard_gate          bigint,
+    rule_expr          text,
+    industry           text NOT NULL DEFAULT 'packaging',
+    source_type         text NOT NULL DEFAULT 'unknown'
+                        CHECK (source_type IN ('demo', 'workbook', 'dwg_confirmed', 'unknown')),
+    source_ref          text,
+    source_sha256       text,
+    parser_version      text,
+    confirmed_by        text,
+    confirmed_at        text,
+    source             text,
+    version            text,
+    effective_from     text,
+    status             text NOT NULL DEFAULT 'active',
+    created_at         text,
+    updated_at         text
+);""",
+    f"""CREATE TABLE IF NOT EXISTS {{schema}}.kb_packaging_cost_content (
+    content_code     text PRIMARY KEY,
+    name             text NOT NULL,
+    category         text,                 -- 纸箱/平卡/隔卡/胶袋/护角/卡板/标签…
+    material_spec    text,
+    length_mm        double precision,
+    width_mm         double precision,
+    height_mm        double precision,
+    gsm              double precision,
+    usage_qty        double precision,                 -- 用量
+    material_price   double precision,                 -- 材料单价
+    units_per_pack   double precision,                 -- 装数
+    formula_code     text,                 -- FORMULA_CATALOG 的 PKG-P-*
+    industry         text NOT NULL DEFAULT 'packaging',
+    source_type         text NOT NULL DEFAULT 'unknown'
+                        CHECK (source_type IN ('demo', 'workbook', 'dwg_confirmed', 'unknown')),
+    source_ref          text,
+    source_sha256       text,
+    parser_version      text,
+    confirmed_by        text,
+    confirmed_at        text,
+    source           text, version text, effective_from text,
+    status           text NOT NULL DEFAULT 'active',
+    note             text, created_at text, updated_at text
+);""",
+    f"""CREATE TABLE IF NOT EXISTS {{schema}}.kb_packaging_tooling_rule (
+    tooling_code     text PRIMARY KEY,
+    name             text NOT NULL,
+    process_code     text,                 -- 烫金/丝印/击凹凸/模切/装配线
+    mode             text NOT NULL CHECK (mode IN (
+                         'one_off', 'lifetime', 'committed', 'refund', 'customer_supplied')),
+    tooling_cost     double precision,
+    tooling_lifetime double precision,
+    refund_threshold double precision,
+    refundable       bigint NOT NULL DEFAULT 0 CHECK (refundable IN (0, 1)),
+    industry         text NOT NULL DEFAULT 'packaging',
+    source_type         text NOT NULL DEFAULT 'unknown'
+                        CHECK (source_type IN ('demo', 'workbook', 'dwg_confirmed', 'unknown')),
+    source_ref          text,
+    source_sha256       text,
+    parser_version      text,
+    confirmed_by        text,
+    confirmed_at        text,
+    source           text, version text, effective_from text,
+    status           text NOT NULL DEFAULT 'active',
+    note             text, created_at text, updated_at text
+);""",
+    f"""CREATE TABLE IF NOT EXISTS {{schema}}.kb_quick_quote_config (
+    key              text PRIMARY KEY,      -- 配置块名，如 quick_quote
+    value_json       text,                  -- 该块的 JSON（缺失键由调用方按默认值补齐）
+    version          text,
+    updated_at       text
+);""",
+    f"""CREATE TABLE IF NOT EXISTS {{schema}}.kb_quick_quote_match_weight (
+    dimension        text PRIMARY KEY
+                     CHECK (dimension IN ('size_range', 'grey_board_gsm', 'face_paper_gsm',
+                                          'print_colors', 'lamination', 'hot_stamping',
+                                          'v_groove', 'magnet', 'quantity')),
+    weight           double precision NOT NULL DEFAULT 0,   -- 相对权重；打分时按权重和归一
+    hard_gate        bigint NOT NULL DEFAULT 0,
+    tolerance        double precision NOT NULL DEFAULT 0,   -- 相对差容差（0 = 只有相等才算命中）
+    industry         text NOT NULL DEFAULT 'packaging',
+    source_type      text NOT NULL DEFAULT 'unknown'
+                     CHECK (source_type IN ('demo', 'workbook', 'dwg_confirmed', 'unknown')),
+    source_ref       text,
+    version          text,
+    review_status    text NOT NULL DEFAULT 'draft'
+                     CHECK (review_status IN ('draft', 'reviewed', 'retired')),
+    updated_at       text
+);""",
+    f"""CREATE TABLE IF NOT EXISTS {{schema}}.kb_quick_quote_delta_rule (
+    rule_code        text PRIMARY KEY,      -- QQQ-QTY-BAND / QQQ-PAPER-RATE ...
+    field_key        text NOT NULL,         -- cpq_quick_quote_workspace.FIELD_KEYS 里的字段
+    rule_kind        text NOT NULL
+                     CHECK (rule_kind IN ('rate', 'step', 'band', 'direct')),
+    unit             text,                  -- 差异价的金额单位（元 / 元/mm ...）
+    rate             double precision,      -- rate：每单位差异的金额
+    amount           double precision,      -- step / direct：每档 / 绝对金额
+    step_size        double precision,      -- step：一档的跨度（默认 1.0）
+    breakpoints_json text,                  -- band：[[阈值, 倍率], ...] JSON
+    industry         text NOT NULL DEFAULT 'packaging',
+    source_type      text NOT NULL DEFAULT 'unknown'
+                     CHECK (source_type IN ('demo', 'workbook', 'dwg_confirmed', 'unknown')),
+    source_ref       text,
+    version          text,
+    review_status    text NOT NULL DEFAULT 'draft'
+                     CHECK (review_status IN ('draft', 'reviewed', 'retired')),
+    effective_from   text,                  -- 生效日（空 = 立即生效）
+    effective_to     text,                  -- 截止日（空 = 不过期）
+    updated_at       text
+);"""]
 
 _KB_META_DDL = (
     "CREATE TABLE IF NOT EXISTS {schema}.kb_meta ("
@@ -404,8 +755,104 @@ _KB_META_DDL = (
     " updated_at timestamptz DEFAULT now())"
 )
 # 增量列：老库上 CREATE TABLE IF NOT EXISTS 不会补列，必须显式 ALTER（幂等）。
-# 本批表结构随 da_schema.sql 冻结，暂时为空；保留这条通路给后续加列。
-_ADDED_COLUMNS: tuple = ()
+# 包装第 3 批：11 张行业主体表补 industry（空 = 通用，三行业默认行为不变），
+# 费率库另补 minimum_charge（包装费率的最低收费）。
+# 第 2 批（上线闭环）：9 张包装表补数据来源分层列（老库上 CREATE TABLE IF NOT EXISTS 不补列）。
+# 与 da_db._ADDED_COLUMNS 一一对应；两侧老库补列口径必须一致。
+_PACKAGING_PROVENANCE_COLUMNS: tuple = (
+    ("source_type", "text NOT NULL DEFAULT 'unknown'"),
+    ("source_ref", "text"),
+    # 权威出处（升格时按 C2 写入，如 `礼盒盒型库_数据样例.xlsx#01盒型@sha12`）。
+    # 没有它，`kb_deploy_preflight` 就无法区分"业务确认过的权威行"与"没人认领的 demo 行"。
+    ("authority_ref", "text"),
+    ("source_sha256", "text"),
+    ("parser_version", "text"),
+    ("confirmed_by", "text"),
+    ("confirmed_at", "text"),
+)
+#: 9 张包装扩展表 —— 数据分层的适用范围。`kb_deploy_preflight` 的 provenance /
+#: unclassified_rows 只统计这些表；其余 kb_* 表没有 source_type 列，不得因此判 unknown。
+#: 升格只允许这一条：demo（样例工作簿固化的演示行）→ workbook（业务确认过的权威来源）。
+#: 反方向、跨级、以及 unknown / dwg_confirmed 一律拒绝 —— 权威只能由业务给，不能由代码猜。
+_PROMOTION_TARGETS = {"workbook": "demo"}
+
+#: 出处必须齐备，少一项就拒绝升格（宁可停下来问，也不要写一个没主的数据）。
+_PROMOTION_AUTHORITY_FIELDS = ("workbook", "sheet", "owner", "decided_at", "sha256")
+
+
+def authority_ref(authority) -> str:
+    """把出处压成一行可回查的引用：`工作簿#工作表@校验和前 12 位`。"""
+    return "%s#%s@%s" % (str((authority or {}).get("workbook") or "").strip(),
+                         str((authority or {}).get("sheet") or "").strip(),
+                         str((authority or {}).get("sha256") or "").strip()[:12])
+
+
+def promote_rows(rows, *, target: str = "workbook", authority) -> list:
+    """把样例行升格为权威行（Spec `kb-authoritative-promotion-and-load.md` §3 C2）。
+
+    · 只允许 `demo → workbook`；已是 `workbook` 幂等；`unknown` / 其它值抛 `ValueError`；
+    · `authority` 必须齐备（workbook/sheet/owner/decided_at/sha256），缺一项抛 `ValueError`；
+    · **只碰来源列**（`source_type` / `authority_ref`），业务值（尺寸区间、工时、费率、
+      公式…）逐字不动；
+    · 一旦是权威，出处保留原值 —— 后来的 seed 覆盖业务列可以，但不得把出处改回"没主"。
+
+    纯函数：不写库、不联网、不改入参（返回新行）。
+    """
+    target = str(target or "").strip()
+    source_type = _PROMOTION_TARGETS.get(target)
+    if source_type is None:
+        raise ValueError("不支持的升格目标：%r（只允许 demo → workbook）" % (target,))
+    if not isinstance(authority, dict):
+        raise ValueError("升格必须提供 authority（workbook/sheet/owner/decided_at/sha256）")
+    missing = [name for name in _PROMOTION_AUTHORITY_FIELDS
+               if not str(authority.get(name) or "").strip()]
+    if missing:
+        raise ValueError("authority 缺少字段：%s" % "、".join(missing))
+    ref = authority_ref(authority)
+    promoted = []
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        current = str(row.get("source_type") or "").strip().lower()
+        out = dict(row)
+        if current == source_type:
+            out["source_type"] = target
+            out["authority_ref"] = ref
+        elif current == target:
+            if not str(out.get("authority_ref") or "").strip():
+                out["authority_ref"] = ref
+        else:
+            raise ValueError("不能升格 source_type=%r 的行（只允许 %s → %s）"
+                             % (current or "unknown", source_type, target))
+        promoted.append(out)
+    return promoted
+
+
+PACKAGING_TABLES: tuple = (
+    "kb_packaging_box_type", "kb_packaging_part_template", "kb_packaging_process_template",
+    "kb_packaging_insert_accessory", "kb_packaging_cost_formula",
+    "kb_packaging_logistics_rule", "kb_packaging_match_weight",
+    "kb_packaging_cost_content", "kb_packaging_tooling_rule",
+)
+#: 关键主体表：上线预检要求这几张非空（缺行 = 知识库没灌进去）。
+PACKAGING_REQUIRED_TABLES: tuple = PACKAGING_TABLES[:7]
+
+_PACKAGING_PROVENANCE_TABLES: tuple = PACKAGING_TABLES
+
+_ADDED_COLUMNS: tuple = (
+    ("kb_component", "industry", "text"),
+    ("kb_standard_part", "industry", "text"),
+    ("kb_equipment_class", "industry", "text"),
+    ("kb_equipment", "industry", "text"),
+    ("kb_process_step", "industry", "text"),
+    ("kb_process_route", "industry", "text"),
+    ("kb_inspection_item", "industry", "text"),
+    ("kb_material", "industry", "text"),
+    ("kb_supplier", "industry", "text"),
+    ("kb_cost_rate", "industry", "text"),
+    ("kb_cost_factor", "industry", "text"),
+    ("kb_cost_rate", "minimum_charge", "double precision"),
+)
 
 
 def _q(name: str) -> str:
@@ -421,6 +868,12 @@ _REFERENCE_RE = re.compile(r"REFERENCES \{schema\}\.(\w+)")
 
 def _statement_name(statement: str) -> str:
     return _TABLE_NAME_RE.search(statement).group(1)
+
+# 包装分层列：9 张包装表逐列补（老库上 CREATE TABLE IF NOT EXISTS 不补列）。
+_ADDED_COLUMNS = tuple(_ADDED_COLUMNS) + tuple(
+    (table, column, definition)
+    for table in _PACKAGING_PROVENANCE_TABLES
+    for column, definition in _PACKAGING_PROVENANCE_COLUMNS)
 
 
 def _build_create_order(statements: list) -> tuple:
@@ -585,6 +1038,28 @@ def snapshot(since: Optional[Any] = None) -> dict:
         conn.close()
 
 
+def export_snapshot(path=None) -> dict:
+    """导入前留底：把当前整包快照（含 `kb_version`）导成 JSON，用于回滚与差异比对。
+
+    **只读**：不写库、不动 `kb_version`（`snapshot()` 本身也只读）；`path` 为空时
+    只返回 dict、不落盘。DEPLOYMENT.md 的「知识库（cpq_kb）上线」小节是它的使用口径：
+    先导出留底 → 再 `--confirm` 导入，出问题就按这份 JSON 恢复。
+    """
+    snap = snapshot()
+    payload = {"export_version": "kb-snapshot-export/1",
+               "exported_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+               "schema": SCHEMA,
+               "kb_version": snap.get("kb_version"),
+               "tables": snap.get("tables") or {}}
+    if path:
+        target = pathlib.Path(path).expanduser()
+        if target.parent and not target.parent.exists():
+            target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+                          encoding="utf-8")
+    return payload
+
+
 # --------------------------------------------------------------------------- #
 # 导入：da.db（SQLite）-> cpq_kb（Postgres）
 # --------------------------------------------------------------------------- #
@@ -685,18 +1160,76 @@ def _bump_version(cur, changed: int) -> int:
     return version
 
 
-def import_from_sqlite(path, *, confirm: bool = False) -> dict:
+def _packaging_source_distribution(rows: dict) -> dict:
+    """按表统计 source_type 分布（只统计 9 张包装表；其余 kb_* 没有这一列）。"""
+    out = {}
+    for name in PACKAGING_TABLES:
+        bucket = {}
+        for row in rows.get(name) or []:
+            if not isinstance(row, dict):
+                continue
+            code = str(row.get("source_type") or "").strip().lower() or "unknown"
+            bucket[code] = bucket.get(code, 0) + 1
+        out[name] = bucket
+    return out
+
+
+def _authority_for_table(authority, table: str) -> dict:
+    """从出处文件里取某张表的 authority（`defaults` 打底，同名条目覆盖）。"""
+    if not isinstance(authority, dict):
+        raise ValueError("升格必须提供出处文件（workbook/sheet/owner/decided_at/sha256）")
+    merged = dict(authority.get("defaults") or {})
+    for item in authority.get("sources") or []:
+        if isinstance(item, dict) and str(item.get("table") or "") == table:
+            for key in _PROMOTION_AUTHORITY_FIELDS:
+                if str(item.get(key) or "").strip():
+                    merged[key] = item.get(key)
+            break
+    return merged
+
+
+def _promote_packaging_rows(rows: dict, *, target: str, authority) -> dict:
+    """只对 9 张包装表做升格；其它 kb_* 表没有来源列，本就不在分层范围内。
+
+    出处不齐就**停在这一张表上**并把表名说清楚：宁可不灌，也不要把没主的数据
+    写进生产库（剩下的 demo 行会被 `kb_deploy_preflight` 的 `authority_missing`
+    拦下 —— 这里先拦，省一次往返）。
+    """
+    out = dict(rows)
+    for name in PACKAGING_TABLES:
+        got = rows.get(name)
+        if not got:
+            continue
+        try:
+            out[name] = promote_rows(got, target=target,
+                                     authority=_authority_for_table(authority, name))
+        except ValueError as exc:
+            raise ValueError(
+                "%s 无法升格：%s。请在出处文件里补齐这张表的 "
+                "workbook/sheet/owner/decided_at/sha256（缺哪项补哪项，"
+                "出处不明的行宁可留在 demo，由业务确认后再灌）" % (name, exc)) from None
+    return out
+
+
+def import_from_sqlite(path, *, confirm: bool = False, promote: str = "",
+                       authority=None) -> dict:
     """把 da.db 的 kb_* 全表导入 cpq_kb。
 
     默认 dry-run：只统计不写库、**不连 PG**（"看一眼要搬多少行"不该因为连不上库而失败）；
     `--confirm` 才真写：单事务、按主键 upsert（幂等），只在确有变化时递增 kb_version。
+    `promote="workbook"` + `authority=<出处文件内容>`：灌库前按 C2 把 demo 行升格为权威，
+    出处逐表取自 C3 的申报文件（dry-run 也照升，方便先看计划）。
     """
     rows, counts = _read_source(path)
+    if promote:
+        rows = _promote_packaging_rows(rows, target=promote, authority=authority)
+    source_types = _packaging_source_distribution(rows)
     total = sum(counts.values())
     if not confirm:
         # 不连库：dry-run 的职责是出计划。kb_version 只在真写时才谈得上。
         return {"ok": True, "dry_run": True, "kb_version": 0,
-                "tables": counts, "rows": total}
+                "tables": counts, "rows": total, "promote": str(promote or ""),
+                "source_types": source_types}
 
     conn = _connect()
     try:
@@ -717,4 +1250,5 @@ def import_from_sqlite(path, *, confirm: bool = False) -> dict:
     finally:
         conn.close()
     return {"ok": True, "dry_run": False, "kb_version": version,
-            "tables": counts, "rows": total, "changed": changed}
+            "tables": counts, "rows": total, "changed": changed,
+            "promote": str(promote or ""), "source_types": source_types}

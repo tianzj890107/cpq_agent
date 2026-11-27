@@ -4,12 +4,19 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AI 工艺 - 图纸解析</title>
+  <script src="/file-policy.js?v=20261015-2"></script>
+  <script src="/process-card-fold.js?v=20261015-fold1"></script>
   <script src="tech-auth-session.js?v=tas1"></script>
   <script src="tech-project-context.js?v=20260917-pid1"></script>
   <link rel="stylesheet" href="workbench.css?v=20260917-filepreview1" />
   <link rel="stylesheet" href="inline-analysis.css?v=20260917-headgap1" />
+  <link rel="stylesheet" href="packaging-handoff.css?v=20261019-1" />
+  <script src="packaging-handoff.js?v=20261019-1"></script>
   <link rel="stylesheet" href="parse-loading.css?v=parse-loading2" />
-  <link rel="stylesheet" href="agent-chat.css?v=20260918-fold1" />
+  <link rel="stylesheet" href="drawing-flow.css?v=20261010-forms" />
+  <link rel="stylesheet" href="drawing-upload.css?v=20261016-1" />
+  <script src="drawing-upload.js?v=20261016-1"></script>
+  <link rel="stylesheet" href="agent-chat.css?v=20261015-fold1" />
   <link rel="stylesheet" href="/vendor/tabler-icons/tabler-icons.min.css" />
   <link rel="stylesheet" href="tech-rail.css?v=rail2" />
   <link rel="stylesheet" href="llm-settings-panel.css?v=llm-set3" />
@@ -33,7 +40,7 @@
   <script type="importmap">
   {"imports":{"three":"/vendor/three/three.module.js","three/addons/":"/vendor/three/addons/"}}
   </script>
-  <script src="cpq-sso.js?v=sso6"></script>
+  <script src="cpq-sso.js?v=20261016-slim1"></script>
   <script src="tech-embed.js?v=twb5"></script>
 </head>
 <body>
@@ -177,21 +184,50 @@
           </section>
 
           <div class="center-panel">
+            <section id="drawingUploadPanel" class="drawing-upload-panel" aria-label="当前项目图纸上传" hidden></section>
             <!-- 2.1 固定两栏：左栏零件清单独立滚动，右栏 3D / 零件信息 / 参数 / 工艺 / 成本。
                  #secParts / #tree 全页唯一，不再放进抽屉，也不再被搬进覆盖式结果宿主。 -->
             <div class="drawing-board-split">
               <section class="drawing-parts-column" aria-label="零件清单">
                 <div class="panel-section" id="secParts">
                   <div class="section-title">零件清单</div>
-                  <div id="tree" class="parts-list empty-state">完成解析后显示零件清单</div>
+                  <div id="tree" class="parts-list empty-state"></div>
                 </div>
               </section>
-              <section class="drawing-model-column" aria-label="3D 视图">
-              <header class="center-header"><div id="viewerPartName" class="center-title">3D 视图 · 选择零件后查看</div><div class="more-actions"><button id="btnMoreActions" class="inline-action" type="button" aria-expanded="false">更多功能 ▾</button><div id="actionSheet" class="action-sheet" hidden><button id="btnModelLookup" disabled>联网核验</button><button id="btnVerify" disabled>校验修正</button><button id="btnDecompose" disabled>拆解推荐</button><button id="btnGenerate" disabled>生成 CAD 几何</button><button id="btnDrawings" disabled>生成 2D 工程图</button><button id="btnBom" disabled>导出 BOM（CSV）</button><button id="btnMoreImport3d" disabled>导入已有 3D 模型</button><button id="btnMoreReview" disabled>版本与校核审查</button></div></div></header>
+              <section class="drawing-model-column" aria-labelledby="viewerPartName">
+              <header class="center-header"><div id="viewerPartName" class="center-title">图纸零件 · 选择零件后查看</div><div class="more-actions"><button id="btnMoreActions" class="inline-action" type="button" aria-expanded="false">更多功能 ▾</button><div id="actionSheet" class="action-sheet" hidden><button id="btnModelLookup" disabled>联网核验</button><button id="btnVerify" disabled>校验修正</button><button id="btnDecompose" disabled>拆解推荐</button><button id="btnGenerate" disabled>生成 CAD 几何</button><button id="btnDrawings" disabled>生成 2D 工程图</button><button id="btnBom" disabled>导出 BOM（CSV）</button><button id="btnMoreImport3d" disabled>导入已有 3D 模型</button><button id="btnMoreReview" disabled>版本与校核审查</button></div></div></header>
             <!-- 右侧有两种互斥的内容：看几何（3D/2D/参数）和看结论（零件工艺推荐）。
                  三块模型面板包一层，好整组切换。 -->
             <div id="modelPanes" class="model-panes">
               <div id="viewer" class="view-3d-content"></div>
+              <!-- 包装 DWG 的右栏：CAD 平面图（Spec packaging-business-parts-and-cad-plan-view.md §6）。
+                   包装是二维刀模/展开图 —— 这里复用同一块右栏空间显示图纸**原本的**平面图，
+                   点业务部件时高亮它的图元并缩放到部件范围；不显示"3D 预览/平板挤出"。
+                   非包装项目保持 #viewer 的 3D 行为不变（这块默认 hidden）。 -->
+              <div id="packagingCadPlanViewer" class="packaging-cad-plan" role="region"
+                   aria-label="CAD 平面图" hidden></div>
+              <!-- 图纸项目的右栏零件面板（包装零件第 2 层）：左栏零件行可点，
+                   选中后在这里看轮廓、事实与证据。与 #viewer / #partDetail / #parameterEditor
+                   互斥，未选中零件时保持 hidden，不留白。 -->
+              <div id="packagingPartPanel" class="packaging-part-panel" hidden>
+                <header class="packaging-part-head"><div id="packagingPartTitle" class="packaging-part-title">几何分量</div></header>
+                <div id="packagingPartThumbnail" class="packaging-part-thumbnail" hidden></div>
+                <div id="packagingPartOutline" class="packaging-part-outline"></div>
+                <div id="packagingPartFacts" class="packaging-part-facts"></div>
+                <div id="packagingPartActions" class="packaging-part-actions"></div>
+                <div class="part-details-title">实体证据</div>
+                <div id="packagingPartEvidence" class="packaging-part-evidence"></div>
+                <!-- BOM 业务角色的人工映射入口（Spec packaging-part-role-manual-mapping.md §4.5）：
+                     图纸没写零件是哪个部件时，这一栏会点名"角色未映射 n 行"，逐行选候选角色提交。 -->
+                <div class="part-details-title">BOM 业务角色</div>
+                <div id="packagingRoleMap" class="packaging-role-map">
+                  <div class="role-map-summary">还没读取未映射清单。</div>
+                </div>
+              </div>
+              <!-- 包装 2.1 撤掉 3D 三块之后，未选中零件时右栏只留这一句引导
+                   （Spec packaging-2-1-result-parts-and-shape-only-pane.md §2.4）：
+                   点左栏一件零件，形状直接画在右边；这里不留 300px 空画布。 -->
+              <div id="packagingShapeIdle" class="packaging-part-idle" hidden>从左栏选一件零件，这里直接看它的形状。</div>
               <div class="part-details"><div class="part-details-title">零件信息</div><div id="partDetail" class="part-detail"><div class="view-3d-placeholder">从「零件清单」中选择一项，查看模型、识别依据和生成结果。</div></div></div>
               <!-- 可收起的分区一律默认展开：收起状态会让「已经算出来的结果」看起来没算。 -->
               <details class="parameter-panel" open><summary>查看并编辑零件参数（专家模式）</summary><div id="parameterEditor">选择零件后可查看参数。</div></details>
@@ -223,7 +259,7 @@
       <div class="panel-section" id="secUpload" data-drawer-section>
         <div class="section-title">补充需求图纸</div>
         <div class="upload-form">
-          <label class="field-label" for="fileInput">需求图纸</label><input class="file-input" type="file" id="fileInput" accept="image/*" /><label class="file-picker" for="fileInput"><span class="file-picker-button">选择图纸文件</span><span id="fileInputName" class="file-picker-name">未选择文件</span></label>
+          <label class="field-label" for="fileInput">需求图纸</label><input class="file-input" type="file" id="fileInput" accept="image/*,.pdf,.dwg,.dxf,.step,.stp,.sldprt,.stl,.sat" /><label class="file-picker" for="fileInput"><span class="file-picker-button">选择图纸文件</span><span id="fileInputName" class="file-picker-name">未选择文件</span></label>
           <label class="field-label" for="noteInput">补充技术说明（可选）</label><textarea id="noteInput" rows="3" placeholder="可补充材料、尺寸、公差、装配要求或制造约束…"></textarea>
           <label class="field-label" for="attachInput">技术文档与补充视图（可选）</label><input class="file-input" type="file" id="attachInput" multiple accept="image/*,.pdf,.docx,.txt,.md,.csv,.json,.log,.yaml,.yml" /><label class="file-picker" for="attachInput"><span class="file-picker-button">选择补充文件</span><span id="attachInputName" class="file-picker-name">未选择文件</span></label>
           <button id="btnUpload" class="upload-btn">创建评估任务</button>
@@ -267,6 +303,7 @@
     <section id="boardCard" class="board-card" role="dialog" aria-modal="true" aria-labelledby="boardCardTitle" tabindex="-1">
       <header class="board-card-head">
         <div class="board-card-title" id="boardCardTitle"></div>
+        <button type="button" class="board-card-close" id="boardCardFullscreen" aria-label="全屏" aria-pressed="false" title="全屏">⛶</button>
         <button type="button" class="board-card-close" id="boardCardClose" aria-label="关闭">×</button>
       </header>
       <div class="board-card-body" id="boardCardBody"></div>
@@ -274,6 +311,6 @@
   </div>
   <span id="health" hidden></span><span id="statusCard" hidden></span><span id="workflowHint" hidden></span>
   <link rel="stylesheet" href="workflow-navigation.css?v=workflow-nav4" />
-<script src="workflow-navigation.js?v=workflow-nav6"></script><script src="inline-analysis.js?v=20260917-partchrome1"></script><script src="tech-board-runtime.js?v=tbr3"></script><script src="tech-session-timeline.js?v=tst1"></script><script type="module" src="app.js?v=20260917-pid1"></script><script src="/cpq_auth.js"></script><script src="/cpq_msg.js"></script><script src="llm-settings-panel.js?v=llm-set3"></script><script src="agent-chat.js?v=20260918-fold1"></script><script src="home-link.js?v=home6"></script>
+<script src="workflow-navigation.js?v=20261016-slim1"></script><script src="packaging-process-presentation.js?v=20261013-reference1"></script><script src="inline-analysis.js?v=20261016-rules2"></script><script src="tech-board-runtime.js?v=20260924-progress1"></script><script src="tech-session-timeline.js?v=20261015-handoff1"></script><script type="module" src="app.js?v=20261020-primary1"></script><script src="/cpq_auth.js"></script><script src="/cpq_msg.js"></script><script src="llm-settings-panel.js?v=llm-set3"></script><script src="agent-chat.js?v=20261016-slim1"></script><script src="home-link.js?v=home6"></script>
 </body>
 </html>

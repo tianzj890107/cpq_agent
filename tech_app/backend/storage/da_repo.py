@@ -13,10 +13,21 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sys
 import uuid
+from pathlib import Path as _Path
 from typing import Any, Iterable, Optional, Sequence
 
+from ..config import ROOT_DIR
+
 from . import da_db as db
+
+# 行业清单的唯一事实源在仓库根 cpq_industries.py（与报价侧共用）。
+_REPO_ROOT = _Path(ROOT_DIR).resolve().parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+import cpq_industries                                                # noqa: E402
 
 _FEATURE_COLUMNS = (
     "length", "width", "thickness", "height", "diameter", "radius", "distance",
@@ -52,18 +63,24 @@ def ensure_project(project_id: str, meta: Optional[dict] = None) -> str:
 # 行业模板是需求单的结构性属性(决定 Section C 有哪些字段),单独成列而不是混在
 # 字段行里;后续阶段据此到知识库的对应行业数据中检索。
 # flexible 已从页面下线,仅兼容早期草稿。
-INDUSTRY_KEYS = ("semiconductor", "battery", "appliance", "flexible")
+INDUSTRY_KEYS = tuple(cpq_industries.industry_keys()) + tuple(cpq_industries.LEGACY_INDUSTRY_KEYS)
 
 # RequirementDoc.data 里这几个键描述的是「表单怎么渲染」而非业务内容,
 # 不进 src_requirement_field,否则字段表里会混进 UI 状态。
 _STRUCTURAL_DATA_KEYS = frozenset({
     "industry", "industry_selection", "industry_assessment", "template_spec_manager",
+    # 字段来源标记（包装第 2 批）：{field_key: source}，属页面状态而非业务字段，
+    # 不能进 src_requirement_field，否则会多出一批名为 inner_length 之类的字段行。
+    "field_sources",
+    # 字段证据留痕（DWG 第 4 批 Spec §5.4）：{field_key: {origin/status/confidence/...}}，
+    # 与 field_sources 一样是页面状态；混进字段行会让需求单多出一批同名业务字段。
+    "field_provenance",
 })
 
 
 def _normalized_industry(value: object) -> str:
-    text = str(value or "").strip().lower()
-    return text if text in INDUSTRY_KEYS else "semiconductor"
+    """归一化行业；未知 / 空值落默认行业，历史键（flexible）原样保留。"""
+    return cpq_industries.normalize(value)
 
 
 def save_requirement(doc: dict) -> str:
@@ -626,6 +643,388 @@ def stage_states(project_id: str) -> list[dict]:
 
 
 # ========================================================================== #
+# 包装盒型匹配(包装第 4 批):匹配结果可重跑,人工确认不可被覆盖,审计只增不改
+# ========================================================================== #
+_BOX_MATCH_DECISION_COLUMNS = (
+    "decision", "confirmed_box_type", "confirmed_by", "confirmed_at", "note", "updated_at",
+)
+
+
+def _box_match_json(value: Any) -> Optional[str]:
+    if value is None:
+        return None
+    return json.dumps(value, ensure_ascii=False, default=str)
+
+
+def save_box_match(record: dict) -> None:
+    """按 (project_id, requirement_no) 幂等写匹配结果。
+
+    只写算法侧列(引擎版本/时间/输入快照/候选/缺失项/推荐盒型) —— `decision` 与
+    `confirmed_*` 属人工确认,重跑匹配一律不碰(新建行由表默认值落 `pending`)。
+    """
+    db.upsert("wip_packaging_box_match", {
+        "project_id": record["project_id"],
+        "requirement_no": record.get("requirement_no") or "",
+        "industry": record.get("industry") or "packaging",
+        "engine_version": record.get("engine_version") or "",
+        "matched_at": record.get("matched_at") or db.now(),
+        "inputs_json": _box_match_json(record.get("inputs") if "inputs" in record
+                                       else record.get("inputs_json")),
+        "candidates_json": _box_match_json(record.get("candidates") if "candidates" in record
+                                          else record.get("candidates_json")),
+        "missing_inputs_json": _box_match_json(record.get("missing_inputs") if "missing_inputs" in record
+                                               else record.get("missing_inputs_json")),
+        "suggested_box_type": record.get("suggested_box_type") or "",
+        "updated_at": db.now(),
+    }, keys=("project_id", "requirement_no"))
+
+
+def load_box_match(project_id: str, requirement_no: str = "") -> Optional[dict]:
+    """读单条匹配记录;没有则 None(GET 语义由服务层补 decision='none')。"""
+    return db.query_one(
+        "SELECT * FROM wip_packaging_box_match WHERE project_id = ? AND requirement_no = ?",
+        (project_id, requirement_no or ""),
+    )
+
+
+def update_box_match_decision(project_id: str, requirement_no: str = "", **fields) -> None:
+    """只更新人工决策列;算法侧的候选/快照不在可写白名单里。"""
+    columns = {key: value for key, value in fields.items()
+               if key in _BOX_MATCH_DECISION_COLUMNS}
+    if not columns:
+        return
+    assignments = ", ".join(f"{key} = ?" for key in columns)
+    db.execute(
+        f"UPDATE wip_packaging_box_match SET {assignments} "
+        "WHERE project_id = ? AND requirement_no = ?",
+        [*columns.values(), project_id, requirement_no or ""],
+    )
+
+
+def append_box_match_audit(project_id: str, requirement_no: str = "", action: str = "",
+                           box_type_code: Optional[str] = None, actor: Optional[str] = None,
+                           detail: Any = None) -> int:
+    """明细审计只允许 INSERT;本模块不提供任何更新/删除该表的函数(Spec §3.4)。"""
+    return db.insert("wip_packaging_box_match_audit", {
+        "project_id": project_id,
+        "requirement_no": requirement_no or "",
+        "action": action,
+        "box_type_code": box_type_code or None,
+        "actor": actor or None,
+        "at": db.now(),
+        "detail_json": _box_match_json(detail),
+    })
+
+
+def box_match_audit(project_id: str, requirement_no: str = "") -> list[dict]:
+    """按 audit_id 升序读回;历史不被后续决策改写。"""
+    return db.query(
+        "SELECT * FROM wip_packaging_box_match_audit "
+        "WHERE project_id = ? AND requirement_no = ? ORDER BY audit_id ASC",
+        (project_id, requirement_no or ""),
+    )
+
+
+# ========================================================================== #
+# 包装参数化 BOM(包装第 5 批):重算整体替换,locked = 1 的行原样保留
+# ========================================================================== #
+_PACKAGING_BOM_COLUMNS = (
+    "industry", "engine_version", "generated_at", "bom_category", "item_key",
+    "item_name", "box_type_code", "source", "part_code", "component", "material",
+    "material_code", "quantity",
+    "unit", "size_length_expr", "size_width_expr", "size_height_expr", "length_mm",
+    "width_mm", "height_mm", "size_source_json", "status", "missing_variables",
+    "is_optional", "locked", "locked_by", "locked_at", "note", "updated_at",
+)
+
+
+def _bom_json(value: Any) -> Optional[str]:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return value
+    return json.dumps(value, ensure_ascii=False, default=str)
+
+
+def save_packaging_bom(project_id: str, requirement_no: str, items: list) -> int:
+    """按 (project_id, requirement_no) 整体替换未锁定的行;locked = 1 的行原样保留。
+
+    返回写入的行数。同一份 items 重复写是幂等的(先删未锁定行,再按主键 upsert)。
+    """
+    requirement_no = requirement_no or ""
+    now = db.now()
+    db.execute(
+        "DELETE FROM wip_packaging_bom_item "
+        "WHERE project_id = ? AND requirement_no = ? AND locked = 0",
+        (project_id, requirement_no),
+    )
+    written = 0
+    for item in items or []:
+        row = {key: item.get(key) for key in _PACKAGING_BOM_COLUMNS}
+        row["project_id"] = project_id
+        row["requirement_no"] = requirement_no
+        row["industry"] = item.get("industry") or "packaging"
+        row["engine_version"] = item.get("engine_version") or "packaging_bom_v1"
+        row["generated_at"] = item.get("generated_at") or now
+        row["bom_category"] = item.get("bom_category")
+        row["item_key"] = item.get("item_key")
+        row["missing_variables"] = _bom_json(item.get("missing_variables") or [])
+        row["size_source_json"] = _bom_json(item.get("size_source_json"))
+        row["updated_at"] = now
+        db.upsert("wip_packaging_bom_item", row,
+                  keys=("project_id", "requirement_no", "bom_category", "item_key"))
+        written += 1
+    return written
+
+
+def load_packaging_bom(project_id: str, requirement_no: str = "") -> list[dict]:
+    """读回某个项目的包装 BOM 行(按类别、行键升序);没有行时给空列表,不报错。"""
+    return db.query(
+        "SELECT * FROM wip_packaging_bom_item "
+        "WHERE project_id = ? AND requirement_no = ? "
+        "ORDER BY bom_category ASC, item_key ASC",
+        (project_id, requirement_no or ""),
+    )
+
+
+
+
+# ========================================================================== #
+# 包装工艺路线与标准工时(包装第 6 批):同一 (project_id, requirement_no) 整体替换;
+# 重算一律回到 draft 并清空 confirmed_*(已冻结的版本快照只增不改)。
+# ========================================================================== #
+_PACKAGING_ROUTE_COLUMNS = (
+    "industry", "engine_version", "generated_at", "box_type_code", "total_seconds",
+    "batch_seconds", "has_incomplete_time", "status", "stale", "stale_reasons",
+    "steps_fingerprint", "surface_json", "quote_quantity", "source_versions_json",
+    "updated_at",
+)
+
+_PACKAGING_ROUTE_STEP_COLUMNS = (
+    "step_no", "step_name", "rank", "workstation", "work_content", "standard_seconds",
+    "needs_standard_time", "automation", "control_point", "parallel_ok", "depends_on",
+    "source", "requirement_field", "note",
+)
+
+
+def save_packaging_route(project_id: str, requirement_no: str, route: dict,
+                         steps: list) -> None:
+    """按 (project_id, requirement_no) 整体替换路线:先删工序行、再重建,主表 upsert。
+
+    `route` 里没带的人工确认列(`confirmed_by` / `confirmed_at`)在重算后**一律清空**
+    —— 通用 upsert 会跳过 None 值列,所以这里补一条显式 UPDATE(Spec §3.2:内容变了
+    就必须重新确认)。已冻结的版本快照不在本函数职责内,一行都不动。
+    """
+    requirement_no = requirement_no or ""
+    now = db.now()
+    row = {key: route.get(key) for key in _PACKAGING_ROUTE_COLUMNS}
+    row["project_id"] = project_id
+    row["requirement_no"] = requirement_no
+    row["industry"] = route.get("industry") or "packaging"
+    row["engine_version"] = route.get("engine_version") or "packaging_route_v1"
+    row["generated_at"] = route.get("generated_at") or now
+    row["status"] = "draft"
+    row["stale"] = 0
+    row["stale_reasons"] = _bom_json(route.get("stale_reasons") or [])
+    # "排产时照的那一版 BOM"（Spec packaging-route-bom-version-pinning.md §2.3）：写法与
+    # stale_reasons 一致 —— 多出来的键不丢，读侧才回答得出这个字段名说的问题。
+    row["source_versions_json"] = _bom_json(route.get("source_versions") or {})
+    row["updated_at"] = now
+    db.upsert("wip_packaging_process_route", row,
+              keys=("project_id", "requirement_no"))
+    db.execute(
+        "UPDATE wip_packaging_process_route SET confirmed_by = NULL, confirmed_at = NULL "
+        "WHERE project_id = ? AND requirement_no = ?",
+        (project_id, requirement_no),
+    )
+    db.execute(
+        "DELETE FROM wip_packaging_process_route_step "
+        "WHERE project_id = ? AND requirement_no = ?",
+        (project_id, requirement_no),
+    )
+    for step in steps or []:
+        step_row = {key: step.get(key) for key in _PACKAGING_ROUTE_STEP_COLUMNS}
+        step_row["project_id"] = project_id
+        step_row["requirement_no"] = requirement_no
+        step_row["parallel_ok"] = 1 if step.get("parallel_ok") else 0
+        step_row["needs_standard_time"] = 1 if step.get("needs_standard_time") else 0
+        # step_no 是主键的一部分,None 一律落成 0 而不是被 upsert 过滤掉列。
+        step_row["step_no"] = step.get("step_no") or 0
+        db.upsert("wip_packaging_process_route_step", step_row,
+                  keys=("project_id", "requirement_no", "step_no"))
+
+
+def load_packaging_route(project_id: str, requirement_no: str = "") -> Optional[dict]:
+    """读单条路线主表;没有则 None(由服务层给 built=false,不报错)。"""
+    return db.query_one(
+        "SELECT * FROM wip_packaging_process_route "
+        "WHERE project_id = ? AND requirement_no = ?",
+        (project_id, requirement_no or ""),
+    )
+
+
+def load_packaging_route_steps(project_id: str, requirement_no: str = "") -> list[dict]:
+    """读回路线工序(按 step_no 升序);没有行时给空列表。"""
+    rows = db.query(
+        "SELECT * FROM wip_packaging_process_route_step "
+        "WHERE project_id = ? AND requirement_no = ? ORDER BY step_no ASC",
+        (project_id, requirement_no or ""),
+    )
+    header = load_packaging_route(project_id, requirement_no) or {}
+    import json
+    try:
+        source = json.loads(header.get('source_versions_json') or '{}')
+    except (TypeError, ValueError):
+        source = {}
+    metadata = {str(s.get('step_no')): s for s in source.get('operation_instances', [])}
+    for row in rows:
+        extra = metadata.get(str(row.get('step_no'))) or {}
+        row.update({k:v for k,v in extra.items() if k not in _PACKAGING_ROUTE_STEP_COLUMNS})
+    return rows
+
+
+def append_packaging_route_version(record: dict) -> int:
+    """追加一条冻结版本快照。只允许 INSERT:本模块不提供更新/删除该表的函数。"""
+    return db.insert("wip_packaging_process_route_version", {
+        "project_id": record["project_id"],
+        "requirement_no": record.get("requirement_no") or "",
+        "version": int(record.get("version") or 1),
+        "confirmed_by": record.get("confirmed_by") or None,
+        "confirmed_at": record.get("confirmed_at") or db.now(),
+        "box_type_code": record.get("box_type_code") or None,
+        "steps_fingerprint": record.get("steps_fingerprint") or None,
+        "surface_json": record.get("surface_json") or None,
+        "quote_quantity": record.get("quote_quantity"),
+        "total_seconds": record.get("total_seconds"),
+        "has_incomplete_time": 1 if record.get("has_incomplete_time") else 0,
+        "steps_json": record.get("steps_json") or "[]",
+        "source_versions_json": _bom_json(record.get("source_versions") or {}),
+    })
+
+
+def packaging_route_versions(project_id: str, requirement_no: str = "") -> list[dict]:
+    """按版本号升序读回快照;历史快照不被后续重算/确认改写。"""
+    return db.query(
+        "SELECT * FROM wip_packaging_process_route_version "
+        "WHERE project_id = ? AND requirement_no = ? ORDER BY version ASC",
+        (project_id, requirement_no or ""),
+    )
+
+
+
+
+# ========================================================================== #
+# 包装成本测算(包装第 7 批):一个 (项目, 需求单, 场景) 一条当前值;
+# 重算先删该 estimate 的明细行再重建,estimate 行按唯一键 upsert。
+# ========================================================================== #
+_PACKAGING_COST_COLUMNS = (
+    "quote_quantity", "currency", "tax_rate", "loss_base_scope", "quantity_tier",
+    "trial_or_mass_production", "included_components", "material_total", "process_total",
+    "labor_total", "tooling_total", "packaging_total", "freight_total", "other_total",
+    "subtotal", "loss_amount", "total_cost", "has_gaps", "computed_at",
+    "computed_by", "computed_by_role",
+)
+
+_PACKAGING_COST_ITEM_COLUMNS = (
+    "seq", "part_code", "part_name", "cost_category", "formula_code", "formula_version",
+    "content_code", "tooling_code", "rate_code", "quantity_basis", "quantity", "unit",
+    "unit_price", "amount", "min_charge_applied", "loss_rate", "amount_with_loss",
+    "expression", "inputs_json", "assumptions_json", "source_ref", "source", "note",
+)
+
+
+def save_packaging_cost(project_id: str, requirement_no: str, scenario: str,
+                        estimate: dict, items: list) -> int:
+    """落一条成本测算:estimate 行 upsert,明细行先删后建(同一 estimate 不翻倍)。"""
+    requirement_no = requirement_no or ""
+    scenario = scenario or "default"
+    estimate_id = str(estimate["estimate_id"])
+    now = db.now()
+    row = {key: estimate.get(key) for key in _PACKAGING_COST_COLUMNS}
+    row.update({
+        "estimate_id": estimate_id,
+        "project_id": project_id,
+        "requirement_no": requirement_no,
+        "scenario_code": scenario,
+        "industry": estimate.get("industry") or "packaging",
+        "engine_version": estimate.get("engine_version") or "packaging_cost_v1",
+        "cost_profile": estimate.get("cost_profile") or "packaging_v1",
+        "loss_base_scope": estimate.get("loss_base_scope") or "material_process_and_labor",
+        "has_gaps": 1 if estimate.get("has_gaps") else 0,
+        "gaps_json": _box_match_json(estimate.get("gaps") or []),
+        "assumptions_json": _box_match_json(estimate.get("assumptions") or []),
+        # 算完那一份「包材绑定」的账（Spec `packaging-cost-content-binding-replay.md` §C1）：
+        # 与 gaps_json / source_versions_json 同一写法。读侧**逐字回放**这一份，不再问当前数据源。
+        "content_binding_json": _box_match_json(estimate.get("content_binding") or {}),
+        # 算的那一刻照的输入版本(Spec packaging-cost-input-version-pinning.md §2.1):
+        # 与 gaps_json / assumptions_json 同一写法;读接口读的就是这一份,不许读时现取。
+        "source_versions_json": _box_match_json(estimate.get("source_versions") or {}),
+        "computed_at": estimate.get("computed_at") or now,
+        "created_at": estimate.get("created_at") or now,
+        "updated_at": now,
+    })
+    db.upsert("wip_packaging_cost_estimate", row,
+              keys=("project_id", "requirement_no", "scenario_code"))
+    db.execute("DELETE FROM wip_packaging_cost_item WHERE estimate_id = ?", (estimate_id,))
+    written = 0
+    for index, item in enumerate(items or []):
+        item_row = {key: item.get(key) for key in _PACKAGING_COST_ITEM_COLUMNS}
+        item_row["estimate_id"] = estimate_id
+        item_row["seq"] = item.get("seq") or (index + 1)
+        item_row["cost_category"] = item.get("cost_category") or ""
+        item_row["amount"] = item.get("amount") or 0.0
+        item_row["amount_with_loss"] = item.get("amount_with_loss")
+        if item_row["amount_with_loss"] is None:
+            item_row["amount_with_loss"] = item.get("amount") or 0.0
+        item_row["min_charge_applied"] = 1 if item.get("min_charge_applied") else 0
+        # 这一行用的是哪几个默认值（Spec `packaging-cost-assumption-disclosure.md` §C1）：
+        # 写法与 estimate 行 `assumptions_json` / `gaps_json` 一致；取不到存 "[]"（不是 NULL）。
+        item_row["assumptions_json"] = _box_match_json(item.get("assumptions") or [])
+        item_row["source"] = item.get("source") or "kb"
+        db.insert("wip_packaging_cost_item", item_row)
+        written += 1
+    return written
+
+
+def load_packaging_cost(project_id: str, requirement_no: str = "",
+                        scenario: str = "") -> Optional[dict]:
+    """读一条成本测算:指定场景优先,否则先 `default`,再取最近算过的一条。"""
+    params: list = [project_id, requirement_no or ""]
+    if scenario:
+        return db.query_one(
+            "SELECT * FROM wip_packaging_cost_estimate "
+            "WHERE project_id = ? AND requirement_no = ? AND scenario_code = ?",
+            (*params, scenario))
+    row = db.query_one(
+        "SELECT * FROM wip_packaging_cost_estimate "
+        "WHERE project_id = ? AND requirement_no = ? AND scenario_code = 'default'", params)
+    if row:
+        return row
+    return db.query_one(
+        "SELECT * FROM wip_packaging_cost_estimate "
+        "WHERE project_id = ? AND requirement_no = ? "
+        "ORDER BY computed_at DESC, scenario_code ASC LIMIT 1", params)
+
+
+def load_packaging_cost_items(estimate_id: str) -> list[dict]:
+    """按 seq 升序读明细行;没有行时给空列表。"""
+    return db.query(
+        "SELECT * FROM wip_packaging_cost_item WHERE estimate_id = ? ORDER BY seq ASC",
+        (estimate_id,))
+
+
+def packaging_cost_estimates(project_id: str, requirement_no: str = "") -> list[dict]:
+    """同一 (项目, 需求单) 的全部场景(按数量降序、场景码升序),供成本曲线用。"""
+    rows = db.query(
+        "SELECT * FROM wip_packaging_cost_estimate "
+        "WHERE project_id = ? AND requirement_no = ?",
+        (project_id, requirement_no or ""))
+    rows.sort(key=lambda r: (-float(r.get("quote_quantity") or 0.0),
+                             str(r.get("scenario_code") or "")))
+    return rows
+
+
+# ========================================================================== #
 # L3 · 评估结果
 # ========================================================================== #
 def save_report(doc: dict) -> str:
@@ -831,3 +1230,68 @@ def decide_promotion(promo_id: int, decision: str, reviewer: str, note: str = ""
         "UPDATE ops_kb_promotion SET status = ?, reviewer = ?, review_note = ?, decided_at = ? "
         "WHERE promo_id = ?", (decision, reviewer, note, db.now(), promo_id),
     )
+
+
+# ========================================================================== #
+# 包装成本回传报价(包装第 8 批):只追加,靠 UNIQUE 裁决幂等
+# ========================================================================== #
+_PACKAGING_HANDOFF_COLUMNS = (
+    "handoff_no", "project_id", "requirement_no", "scenario_code", "version_no",
+    "industry", "engine_version", "handoff_version", "handoff_kind", "cost_profile",
+    "pricing_profile", "cost_result_version", "package_fingerprint", "package_json",
+    "has_gaps", "gap_codes_json", "gap_waiver_json", "target_quote_session_id",
+    "target_task_id", "target_business_case_id", "sent_by", "sent_at", "created_at",
+)
+
+
+def _handoff_row(row: Optional[dict]) -> Optional[dict]:
+    """把交接记录里的 JSON 列读成 list/dict;has_gaps 归一成 bool。没有行给 None。"""
+    if not row:
+        return None
+    out = dict(row)
+    out["has_gaps"] = bool(out.get("has_gaps"))
+    out["package"] = db.decode_json(out.get("package_json"), {})
+    out["gap_codes"] = db.decode_json(out.get("gap_codes_json"), [])
+    out["gap_waiver"] = db.decode_json(out.get("gap_waiver_json"), None)
+    return out
+
+
+def save_packaging_handoff(record: dict) -> str:
+    """插一条交接记录(只增不改)。
+
+    幂等由表上的 UNIQUE(project_id, requirement_no, scenario_code,
+    package_fingerprint) 裁决 —— 调用方先按指纹查过,这里只负责 INSERT,
+    绝不 UPDATE 既有行(Spec §3.1)。
+    """
+    row = {key: record.get(key) for key in _PACKAGING_HANDOFF_COLUMNS}
+    row["project_id"] = record["project_id"]
+    row["requirement_no"] = record.get("requirement_no") or ""
+    row["scenario_code"] = record.get("scenario_code") or "default"
+    row["version_no"] = int(record.get("version_no") or 1)
+    db.insert("wip_packaging_handoff", row)
+    return str(row["handoff_no"])
+
+
+def load_packaging_handoff(project_id: str, requirement_no: str = "",
+                           fingerprint: str = "") -> Optional[dict]:
+    """读最近一版交接记录(version_no 降序取第一条);没有给 None。
+
+    fingerprint 非空时只按该指纹查 —— 幂等判断用的就是这一条。
+    """
+    sql = ("SELECT * FROM wip_packaging_handoff "
+           "WHERE project_id = ? AND requirement_no = ?")
+    params: list = [project_id, requirement_no or ""]
+    if fingerprint:
+        sql += " AND package_fingerprint = ?"
+        params.append(fingerprint)
+    sql += " ORDER BY version_no DESC LIMIT 1"
+    return _handoff_row(db.query_one(sql, params))
+
+
+def packaging_handoffs(project_id: str, requirement_no: str = "") -> list[dict]:
+    """全部交接版本(按 version_no 升序);历史版本不被后续回传改写。"""
+    rows = db.query(
+        "SELECT * FROM wip_packaging_handoff "
+        "WHERE project_id = ? AND requirement_no = ? ORDER BY version_no ASC",
+        (project_id, requirement_no or ""))
+    return [_handoff_row(row) for row in rows]

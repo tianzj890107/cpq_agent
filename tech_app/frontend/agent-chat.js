@@ -54,13 +54,17 @@
   const scrollDown = () => { thread.scrollTop = thread.scrollHeight; };
   // 会话条目落库：统一走 POST /agent/event（回放走 GET /agent/events?stage=&source=）。
   // 渲染不依赖落库结果 —— 网络失败只留痕，不阻塞会话。回放期间不重复写回。
+  let sessionWriteQueue = Promise.resolve();
   function persistSessionEvent(event) {
     if (!projectId || replayingHistory) return null;
     const payload = Object.assign({ source: "shell", stage: boardStage() }, event || {});
-    return fetch(api("/event"), {
-      method: "POST", headers: authHeaders(true), body: JSON.stringify(payload),
-    }).then(response => (response.ok ? response.json().catch(() => null) : null))
+    // 捕获当前项目与载荷，再按发言顺序提交，不能让较慢的用户消息落在任务卡后面。
+    const url = api("/event");
+    const options = { method: "POST", headers: authHeaders(true), body: JSON.stringify(payload) };
+    sessionWriteQueue = sessionWriteQueue.then(() => fetch(url, options))
+      .then(response => (response.ok ? response.json().catch(() => null) : null))
       .catch(() => null);
+    return sessionWriteQueue;
   }
 
   // 统一工作台（tech-workbench.html）与独立 2.1 页共用本脚本。父壳只有
@@ -443,7 +447,7 @@
     UploadIntegrationDrawing: "上传整合图纸",
     ConfirmIntegrationParams: "确认整合参数",
     ConfirmIntegrationProcess: "确认组装工序",
-    SendIntegrationToFinance: "把工艺发送财务",
+    SendIntegrationToFinance: "把工艺发送报价人员",
     GetCostReviewState: "读取成本测算状态",
     ListCostReviewParts: "读取成本测算零件",
     RunCostReviewPart: "测算单个零件成本",
@@ -509,7 +513,7 @@
   // Agent 主动发起的动作会真的跑起来时补一条用户口吻的回声（「我：…」），会话里才看
   // 得出「是我让它做的」。文案来自执行方（右侧看板动作声明的 prompt），左侧只负责显示，
   // 绝不按 ui_action 或动作名兜底造句 —— 那是两套口径。
-  function echoTaskPrompt(detail) {
+  function echoTaskPrompt(detail, before) {
     // 回放期间不再补回声：气泡本身已经作为 kind:"user" 条目落库，回放按行恢复。
     if (replayingHistory) return;
     const text = String((detail && detail.prompt) || "").trim();
@@ -521,11 +525,16 @@
       || String((detail && (detail.taskId || detail.task_id)) || (detail && detail.label) || "");
     if (!key || echoedTaskPrompts.has(key)) return;
     echoedTaskPrompts.add(key);
-    const turn = activeTurnCtx;
-    const anchor = turn && turn.wrap ? turn.wrap : null;
+    // `before` 是**这一张卡**（Spec §2.3）：传进来的是卡对象时取它的 root 节点，
+    // 落位就插在它上方；没给锚点（旧调用点）时照旧退回本轮 turn 的包装节点。
+    if (before && (before.wrapper || before.box)) before = before.wrapper || before.box;
+    if (!before) {
+      const turn = activeTurnCtx;
+      before = turn && turn.wrap ? turn.wrap : null;
+    }
     // 回声也走唯一 turn helper；被既有红测单独取出执行时没有这个 helper，退回底层气泡原语。
-    if (typeof beginUserTurn === "function") beginUserTurn(text, anchor);
-    else addUser(text, anchor);
+    if (typeof beginUserTurn === "function") beginUserTurn(text, before);
+    else addUser(text, before);
     // 回声气泡本身也要落库：重进项目要按原顺序恢复成同一条用户气泡。
     persistSessionEvent({ kind: "user", text: text, stage: boardStage(),
                           key: `echo:${key}` });
@@ -596,6 +605,30 @@
   const INTERRUPTED_CODES = ["interrupted", "detached", "timeout"];
   function isInterruptedCode(code) {
     return INTERRUPTED_CODES.indexOf(String(code || "")) >= 0;
+  }
+  // 被拒回执的闭集（Spec §2.1）：这一趟**没有真的执行** —— 按钮灰着（`not-ready`）、
+  // 正在跑（`busy`）、还在装载（`loading`）、没有项目 / 目标输入框 / 导航通道、还没有解析结果。
+  // 看板自己已经就地给过提示，会话里两边都不该出现（用户原话「要没有就都没有」）。
+  // 闭集只有一个声明，判定只有这一个入口 —— `taskEchoAllowed()` 运行时也走它。
+  function isRejectedBoardCode(code) {
+    const REJECTED_BOARD_CODES = ["not-ready", "loading", "busy", "no-project", "no-part",
+                                  "no-navigation", "not-parsed"];
+    return REJECTED_BOARD_CODES.indexOf(String(code || "")) >= 0;
+  }
+  // 这一声「我：…」该不该发（Spec §2.2）：没有那句话（prompt 空）不发；这一次是**被拒回执**不发；
+  // 其余（真的开始执行）才发。纯函数：不读 DOM / 全局 / 网络，可被 node 直接 eval 跑。
+  function taskEchoAllowed(detail) {
+    const row = (detail && typeof detail === "object" && !Array.isArray(detail)) ? detail : null;
+    if (!row) return false;
+    const text = String(row.prompt === null || row.prompt === undefined ? "" : row.prompt).trim();
+    if (!text) return false;
+    const code = String(row.code === null || row.code === undefined ? "" : row.code);
+    // 判定只有一处（上面的 `isRejectedBoardCode`）；单独取出本函数执行时（红测 harness 只 eval
+    // 这一个函数，没有模块作用域）退回同一份**同值**字面量 —— 改闭集时两处必须一起改。
+    if (typeof isRejectedBoardCode === "function") return !isRejectedBoardCode(code);
+    const rejected = ["not-ready", "loading", "busy", "no-project", "no-part",
+                      "no-navigation", "not-parsed"];
+    return rejected.indexOf(code) < 0;
   }
   function isQuietBoardCode(code) {
     const value = String(code || "");
@@ -1463,7 +1496,7 @@
   }
   function taskStatusWord(status) {
     return { queued: "排队中", running: "进行中", succeeded: "已完成", partial: "部分完成", failed: "失败",
-             interrupted: "中断" }[status] || "进行中";
+             interrupted: "中断", blocked: "被阻断" }[status] || "进行中";
   }
   function ensureTaskCard(taskId, label) {
     const key = String(taskId || label || "task");
@@ -1479,7 +1512,7 @@
       turn.state.classList.add("oc-task-state");
       turn.body.append(steps);
       scrollDown();
-      const merged = { key, label, box: turn.wrap, wrapper: turn.wrap, steps,
+      const merged = { key, label, box: turn.wrap, wrapper: turn.wrap, body: turn.body, steps,
                        state: turn.state, cursor: 0, status: "queued", done: false, turn };
       taskProgressCards.set(key, merged);
       return merged;
@@ -1511,7 +1544,7 @@
     scrollDown();
     // cursor：已渲染到 progress_log 的第几条。用下标而不是文本去重 ——
     // 同一句进度（比如两个零件都"库内无同类件"）本来就该出现两次。
-    const card = { key, label, box, wrapper, steps, state, cursor: 0, status: "queued",
+    const card = { key, label, box, wrapper, body, steps, state, cursor: 0, status: "queued",
                    done: false, turn: null };
     taskProgressCards.set(key, card);
     return card;
@@ -1563,9 +1596,20 @@
     const ROLE_ICON = "tool-state-icon";
     const ROLE_TOGGLE = "tool-toggle";
     const ROLE_DETAIL = "tool-detail";
-    // 状态图标：完成 ✓、进行中 ○、失败 ⚠；不再用「点」。
+    // 状态图标：完成 ✓、进行中 ○、失败 ⚠、状态展示行 ·（## 142）；不再用「点」。
     function stateIcon(state) {
-      return state === "failed" ? "⚠" : state === "running" ? "○" : "✓";
+      return state === "failed" ? "⚠" : state === "running" ? "○" : state === "info" ? "·" : "✓";
+    }
+    // 状态展示行（统计 / 覆盖率 / 汇总陈述，## 142 §C）：只认这四类**封闭句式**，
+    // 任务步骤行（检索工艺库 / 查询条件 / 命中 … / 正在调用模型…）一律不沾边。
+    function isInfoSentence(value) {
+      const line = String(value == null ? "" : value).trim();
+      if (!line) return false;
+      if (/^共\s*\d+\s*(道|个|条|项|处|种)/.test(line)) return true;
+      if (/^参数\s*\d+\s*条[、,，]\s*连接\s*\d+\s*处[、,，]\s*BOM\s*\d+\s*行/i.test(line)) return true;
+      if (/已给出（必填\s*\d+\s*\/\s*\d+）/.test(line)) return true;
+      if (/仍缺[:：]/.test(line)) return true;
+      return false;
     }
     // 产品侧色调：命中 / 可改制 → hit，未命中 / 按新制 → miss；调用方给了 tone 就用它，
     // 没给就按原句判定 —— 少传一个参数不该把颜色丢掉。
@@ -1655,8 +1699,22 @@
     // phase === "progress"（以及旧任务里没有 phase 的行）沿用默认样式，不新增类名。
     const phaseCls = phase === "model" || phase === "tool" ? ` ${phase}` : "";
     const toneName = rowTone(tone);
+    // 行类型与终态（## 142 §A/§C）：显式 detail.status==='failed' → ⚠；显式 kind==='info'
+    // 或封闭句式兜底 → · ；显式 running → ○；**其余默认 ○**，只有卡片已经成功收尾
+    // （本卡 done / data-status 已是成功终态，含历史回放）时才直接渲染 ✓ ——
+    // 以前"没有显式状态就按完成渲染"是「正在的时候就已经是 ✓ 了」的直接原因。
+    const cardStatus = String((card && card.status) || "");
+    const cardSettled = Boolean(card && (card.done || cardStatus === "succeeded"
+      || cardStatus === "completed" || cardStatus === "partial"));
+    const explicitKind = String((detail && detail.kind) || "");
+    // 封闭句式兜底只在卡片**还没收尾**时生效：历史回放的已成功卡片（§A）整卡直接渲染
+    // ✓，不留 · 也不留 ○；显式 kind==='info' 不受这条影响（§C 显式标注优先）。
+    const infoRow = explicitKind === "info"
+      || (!cardSettled && explicitKind !== "step" && isInfoSentence(body));
     const itemState = tone === "err" || (detail && String(detail.status) === "failed") ? "failed"
-      : (detail && String(detail.status) === "running") ? "running" : "completed";
+      : infoRow ? "info"
+      : (detail && String(detail.status) === "running") ? "running"
+      : cardSettled ? "completed" : "running";
     // 同一次模型调用只占一行（## 99）：开始事件建行，返回 / 失败事件把结果补写回那一行。
     const callKey = phase === "model" ? modelRowKey(detail) : "";
     if (callKey) {
@@ -1688,9 +1746,14 @@
     if (opensCall) {
       const pending = card.__ocPending || [];
       card.__ocPending = [];
+      // 先到的普通行不许裸挂成这次调用的直接子节点（## 142 §B）：裸子节点既不能折叠、
+      // 又继承父行的横向 flex 布局，用户看到的就是「多余的缩进 / 换行 + 全都显示出来」。
+      // 一律折进折叠区（默认收起），折叠区与标题行开关成对出现。
       pending.forEach((row) => {
+        // 先从 steps 上摘下来再折进折叠区：DOM 里 append 会移动节点，但测试用的 DOM 桩
+        // 按「追加」实现，不摘就会两个父节点各留一份。
         if (row.remove) row.remove();
-        item.append(row);
+        foldUnder(item, row, "");
       });
       card.steps.append(item);
     } else if (sub && parent) {
@@ -1711,7 +1774,7 @@
   function setTaskStatus(card, status) {
     if (!card || !status || card.status === status) return;
     card.status = status;
-    card.box.classList.remove("is-queued", "is-running", "is-succeeded", "is-failed", "is-partial", "is-interrupted");
+    card.box.classList.remove("is-queued", "is-running", "is-succeeded", "is-failed", "is-partial", "is-interrupted", "is-blocked");
     card.box.classList.add(`is-${status}`);
     card.state.textContent = taskStatusWord(status);
   }
@@ -1744,14 +1807,16 @@
         })
         .finally(() => { button.disabled = false; });
     };
-    card.box.append(button);
+    card.body.append(button);
     card.retryButton = button;
     scrollDown();
   }
   function renderTaskProgress(raw) {
     const detail = sanitizeTaskDetail(raw);
-    // 先出回声气泡：任务刚启动、还没蹦出第一条进度明细时，那声「我：…」也要先出现。
-    echoTaskPrompt(detail);
+    // 先判定后回声（Spec §2.3）：只有"这一次真的开始执行"才补那声「我：…」。
+    // 被拒回执（还在加载 / 正在解析 / 没有项目…）既不回声、也不建卡 —— 会话里两边都不出现，
+    // 不再留一串只有用户气泡的会话。判定结果同时参与建卡判定（见下面的 hasContent）。
+    const echoAllowed = taskEchoAllowed(detail);
     const taskId = String(detail.taskId || detail.task_id || "");
     const label = String(detail.label || "");
     const log = Array.isArray(detail.log) ? detail.log : [];
@@ -1771,7 +1836,7 @@
     // 既不谎报失败，也不能一直停在「进行中」。
     const interrupted = requested === "interrupted"
       || (requested !== "succeeded" && isInterruptedCode(detail.code));
-    const status = requested === "completed" ? "succeeded"
+    let status = requested === "completed" ? "succeeded"
       : interrupted ? "interrupted" : requested;
     // 会话只留「有真实执行内容」的卡：progress_log 明细才算内容。只有标题、只有状态、
     // 只有一句通用「正在…」进度的点击回执一律不建卡 —— 否则秒级同步动作每点一次都会
@@ -1783,14 +1848,23 @@
       ? String(detail.error || detail.message || "").trim() : "";
     const interruptedReason = status === "interrupted"
       ? String(detail.error || detail.message || "").trim() : "";
+    // 被阻断（缺前置条件）是终态、不是失败：它常常一秒内就结束、没有任何进度行，
+    // 但「缺什么」必须看得见，所以带原因也允许建卡。
+    const blockedReason = status === "blocked"
+      ? String(detail.message || detail.error || "").trim() : "";
     // 预期内失败（在途命令被取消、当前视图没有目标输入框…）看板自己已经就地提示过：
     // 已经在跑的卡不翻红，也不再往会话里补噪音。
     const quietFailure = status === "failed" && isQuietBoardCode(detail.code);
     const existingCard = taskProgressCards.has(String(taskId || label || "task"));
     // 有真实执行明细（进度行或过程事件）才算内容；已在运行的卡不重复建。
-    const hasContent = log.length > 0 || existingCard;
+    const hasContent = log.length > 0 || existingCard || Boolean(blockedReason) || echoAllowed;
     if (!hasContent && !streamLength) return;
     const card = ensureTaskCard(taskId, label);
+    if (["succeeded", "partial", "failed", "blocked", "interrupted"].includes(card.status)
+        && ["queued", "running"].includes(status)) status = card.status;
+    // 回声与 Agent 输出成对（Spec §2.3）：卡已经建出来（或已经有卡）才补这声「我：…」，
+    // 并把它插在这张卡的上方 —— 不许出现"发了回声却没有 Agent 输出"。
+    if (echoAllowed) echoTaskPrompt(detail, card);
     if (!card.prompt) card.prompt = String(detail.prompt || "").trim();
     const freshSteps = log.length > card.cursor ? log.slice(card.cursor) : [];
     const processCursor = Number(card.processCursor) || 0;
@@ -1838,9 +1912,23 @@
       const message = failureReason || "任务失败";
       if (!card.errorNode) {
         card.errorNode = el("div", "oc-task-error", message);
-        card.box.append(card.errorNode);
+        card.body.append(card.errorNode);
       } else {
         card.errorNode.textContent = message;
+      }
+    }
+    // 被阻断沿用中性行的写法（红字只留给真正的失败）：正文同时给出原因与下一步动作，
+    // 且不说"请重试"——这类问题的定义就是重试必然再失败。
+    if (status === "blocked") {
+      card.done = true;
+      const diagnose = blockedReason || "任务被前置条件阻断";
+      const action = String(detail.action || detail.action_text || "").trim();
+      const text = action && action !== diagnose ? diagnose + "\n" + action : diagnose;
+      if (!card.noteNode) {
+        card.noteNode = el("div", "oc-task-note", text);
+        card.body.append(card.noteNode);
+      } else {
+        card.noteNode.textContent = text;
       }
     }
     // 中断沿用蓝色 chip，原因进中性行（红字只留给真正的失败），落库与回放沿用同一套。
@@ -1849,7 +1937,7 @@
       const message = interruptedReason || "任务已中断";
       if (!card.noteNode) {
         card.noteNode = el("div", "oc-task-note", message);
-        card.box.append(card.noteNode);
+        card.body.append(card.noteNode);
       } else {
         card.noteNode.textContent = message;
       }
@@ -1862,7 +1950,7 @@
     const message = String(reason || "任务已中断").trim();
     taskProgressCards.forEach(card => {
       if (!card || card.done) return;
-      if (["succeeded", "failed", "interrupted", "partial"].indexOf(String(card.status || "")) >= 0) return;
+      if (["succeeded", "failed", "interrupted", "partial", "blocked"].indexOf(String(card.status || "")) >= 0) return;
       renderTaskProgress({ taskId: card.key, label: card.label, status: "interrupted",
                            error: message, log: [] });
     });
@@ -2348,6 +2436,10 @@
         return;
       }
       if (name === "task-partial") { renderTaskProgress({ ...payload, status: "partial" }); return; }
+      if (name === "task-blocked") {
+        renderTaskProgress(Object.assign({}, payload, { status: "blocked" }));
+        return;
+      }
       if (name === "task-failed") {
         renderTaskProgress(Object.assign({}, payload, { status: "failed" }));
         return;

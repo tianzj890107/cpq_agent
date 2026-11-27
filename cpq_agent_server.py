@@ -27,6 +27,7 @@
 import argparse
 import base64
 import datetime
+import hashlib
 import io
 import json
 import os
@@ -37,8 +38,10 @@ import time
 import traceback
 import uuid
 from collections import OrderedDict
+from collections.abc import MutableMapping
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any, Optional
 from urllib.parse import parse_qs, urlparse
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -53,6 +56,27 @@ import cpq_ontology
 import cpq_msgutil
 import cpq_llm
 import cpq_shared_settings
+# 报价侧盒型五维匹配（与工艺侧 tech_app packaging_match.py 同口径）：包装行业选品的事实源。
+import cpq_packaging_match
+# 行业注册表与技术工艺侧的行业模板/成品参数字典（报价助手行业化的唯一事实源）。
+# 报价助手不再自己写一份行业清单或必填项：行业键取 cpq_industries，字段/必填/标签取
+# tech_app 的 industry_templates，半导体技术参数取 product_params。
+import cpq_industries
+# 逆向快速报价（批 1）：标准报价案例模型与准入判定只住在 cpq_quick_quote_case.py，
+# 这里只读它的常量与取数函数（报价侧取数，不进技术工艺链路）。
+import cpq_quick_quote_case
+# 逆向快速报价（批 5）：文件解析只是**客户端** —— 地址取 CPQ_UNIFIED_PARSE_URL，
+# 转换器住在技术工艺侧，这里不装第二套、也不 import 技术工艺的解析实现（Spec 批 5 §2.1）。
+import cpq_quick_quote_file
+# 相似案例检索（批 2）：解析结果直接进它的 match_cases()，两侧不各写一套排序。
+import cpq_quick_quote_match
+# 逆向快速报价（批 9）：七个工作区命令与出价/落单住在这两个模块里，HTTP 层只做转发。
+# 少这两行 import，`_handle_quick_quote_session_*` 一被调用就是 NameError → 500
+# （`test_tech_backend_undefined_names_dynamic` 抓的就是这一类"从未绑定的全局名"）。
+import cpq_quick_quote_price
+import cpq_quick_quote_workspace
+from tech_app.backend.services import industry_templates as quote_industry_templates
+from tech_app.backend.services import product_params as quote_product_params
 
 DB_NAME = cpq_db.DB_LABEL
 _DB_SCHEMA_TEXT = cpq_db.schema_text("quote")
@@ -194,6 +218,9 @@ _BI_SECTIONS = {
     # —— 第 2 步 工艺确认 —— 人工核对产品信息列表 + 产品技术参数（沿用第1步，仅展示确认），不调用智能体
     "s2_products":   ("table", "产品信息列表（沿用·仅确认）", ("价格测算单", "产品信息"),     False),
     "s2_techparams": ("table", "产品技术参数（沿用·仅确认）", ("价格测算单", "产品技术参数"), False),
+    # 非标路径的**只读**汇总（第 4 位 False = 不可编辑）：内容从第 1 步已有信息自动生成，
+    # 不给人加任何要填的东西、也不加任何额外确认步骤（Spec §2.2）。
+    "s2_custom_spec": ("form", "定制技术要求（非标）", ("价格测算单", "定制技术要求"), False),
     # —— 第 3 步 定价-利润加成 —— 产品信息仅展示 + 定价规则表
     "s3_products":   ("table", "产品信息（沿用·仅展示）", ("价格测算单", "产品信息"),     False),
     "s3_markup":     ("table", "定价规则（利润加成）",     ("价格测算单", "加价明细"),     False),
@@ -203,6 +230,12 @@ _BI_SECTIONS = {
     # —— 第 5 步 报价方案 —— 报价基本信息 + 报价明细
     "s5_basic":      ("form",  "报价基本信息",             ("报价单", "报价基本信息"),     True),
     "s5_detail":     ("table", "报价明细",                 ("报价单", "报价明细"),         True),
+    # —— 包装行业（图纸项目回传的整包）：第 2 步的盒型/参数与成本构成 ——
+    # kind/title 必须与 cpq_tech_bridge.packaging_snapshot() 产出的分区**逐字一致**，
+    # 否则报价页 wfRestoreStepData() 匹配不到 section_id，包装分区恢复不出来
+    # （Spec packaging-quote-draft-and-card-visibility §3.2）。内容由快照注入，不取本体字段。
+    "s2_packaging":      ("table", "包装：盒型与参数", ("价格测算单", "包装：盒型与参数"), False),
+    "s2_packaging_cost": ("table", "包装：成本构成",   ("价格测算单", "包装：成本构成"),   False),
 }
 
 # 计算类分区：已无（BPM 审批流已按需求取消，第 6 步只生成报价单文档）。
@@ -215,7 +248,14 @@ FIXED_FORMS: dict = {}  # section_id -> {kind, title, fields:[{key,label,example
 
 
 # 新库 quote_assistant_fields 里没有的逻辑实体，用这里的固定字段兜底。
-_FALLBACK_FIELDS = {}
+_FALLBACK_FIELDS = {
+    # 非标路径的只读汇总：DA 本体没有「定制技术要求」逻辑实体，字段在这里兜底（Spec §2.2）。
+    "定制技术要求": ["尺寸(mm)", "纸张与膜系", "板材与厚度", "数量", "交期", "随附图纸", "判定原因"],
+}
+
+#: 流程状态字段（DA 业务中文名）：**只让系统改，AI 只读**（Spec §2.5）。
+#: `_enforce_fixed_template()` 会丢弃模型给的值并标记 readonly；系统提示词引用同一份清单。
+READONLY_FIELDS = ("测算状态",)
 
 
 # 按需求隐藏的展示字段（xlsx 里有、但前端各分区不展示）：产品信息不展示这 3 个字段（所有步骤）。
@@ -375,6 +415,12 @@ def _enforce_fixed_template(ti: dict) -> dict:
             }
             if reco:
                 fld["reco"] = True  # 推荐值：前端只做颜色高亮，不显示标记文字
+            if f["key"] in READONLY_FIELDS:
+                # 流程状态：只由系统工作流改写。丢弃模型给的值并标记只读，
+                # 前端保留页面已有值、不覆盖（Spec §2.5）。
+                fld["value"] = ""
+                fld["readonly"] = True
+                fld.pop("reco", None)
             ti["fields"].append(fld)
         ti.pop("columns", None); ti.pop("rows", None); ti.pop("values", None)
     else:
@@ -394,14 +440,21 @@ def _enforce_fixed_template(ti: dict) -> dict:
             nr = {_norm_key(k): v for k, v in r.items()}
             row = {}
             reco_cols = []
+            reco_cols_readonly = []
             for k in keys:
                 v = _pick(r, k, nr)
                 val, reco = _strip_reco(v)
-                row[k] = val
+                if k in READONLY_FIELDS:
+                    row[k] = ""            # 流程状态：AI 写不进来（Spec §2.5）
+                    reco_cols_readonly.append(k)
+                else:
+                    row[k] = val
                 if reco:
                     reco_cols.append(k)
             if reco_cols:
                 row["_reco"] = reco_cols  # 推荐值所在列：前端据此高亮，不作为数据列
+            if reco_cols_readonly:
+                row["_readonly"] = reco_cols_readonly  # 只读列：前端保留已有值
             out_rows.append(row)
         ti["rows"] = out_rows
         ti.pop("fields", None); ti.pop("values", None)
@@ -419,12 +472,15 @@ def _section_step(sid: str) -> int:
     return int(m.group(1)) if m else 1
 
 
-def fixed_forms_catalog() -> list:
+def fixed_forms_catalog(industry=None) -> list:
     """把固定表单目录（写死的表结构）按分区返回，供前端预渲染骨架。
-    同一步骤内按 _BI_SECTIONS/_COMPUTED_SECTIONS 的**定义顺序**（即业务展示顺序），不按 id 字母序。"""
+
+    同一步骤内按 _BI_SECTIONS/_COMPUTED_SECTIONS 的**定义顺序**（即业务展示顺序），不按 id 字母序。
+    `industry` 只影响 ④产品技术参数（`s1_techparams`/`s2_techparams`）的表头来源，
+    不传按 `industry_templates.DEFAULT_INDUSTRY`（既有调用点行为不变）。"""
     out = []
     for idx, (sid, tpl) in enumerate(FIXED_FORMS.items()):
-        out.append({
+        entry = {
             "section_id": sid,
             "step": _section_step(sid),
             "kind": tpl["kind"],
@@ -433,7 +489,18 @@ def fixed_forms_catalog() -> list:
             "columns": list(tpl["columns"]),
             "editable": tpl["editable"],
             "_ord": idx,
-        })
+        }
+        if sid in _PPV_SECTIONS:
+            # ④产品技术参数：按行业换源后的表头随固定表单目录一起下发（Spec §4.2）
+            entry["techparams_columns"] = tech_param_columns(industry)
+            entry["techparams_source"] = tech_param_source(industry)
+            # 事实源是否已从这个行业模板之外的字典换走：前端据此决定**空骨架**要不要换表头
+            # （行数据在场时一律以「行的键是否与表头对齐」为准，与行业无关）。
+            entry["techparams_switched"] = entry["techparams_source"] != _DA_PRODUCT_SOURCE
+            entry["industry"] = quote_industry_templates.normalize(industry)
+        from cpq_quote_workspace import catalog_entry
+        entry=catalog_entry(entry,quote_industry_templates.normalize(industry))
+        if entry is not None:out.append(entry)
     out.sort(key=lambda x: (x["step"], x.pop("_ord")))
     return out
 
@@ -681,17 +748,22 @@ def _ppv_cn_map() -> dict:
     return out
 
 
-def pick_product(code: str) -> dict:
+def pick_product(code: str, industry=None) -> dict:
     """选定产品后的**确定性**取数（不经大模型）：
 
       ① 按 product_item_code 取 product_para_value 整行参数；
       ② 用同一个成品编码去 md_clm_material_cost_cnf 匹配 material_code，
          取 material_unit_price 作为价格（is_deleted = false，且在生效/失效日期内）；
-      ③ 按固定分区的列名（中文）拼好 s1_techparams / s1_products 两行，前端直接渲染。
+      ③ 按固定分区的列名（中文）拼好 s1_techparams / s1_products 两行，前端直接渲染；
+      ④ ④产品技术参数的表头按**行业**下发（包装是盒型库列，其余仍是成品参数字典）。
     """
     code = (code or "").strip()
     if not code:
         return {"ok": False, "error": "缺少成品编码"}
+    industry_key = _industry_of(None, industry)
+    if industry_key == PACKAGING_INDUSTRY:
+        # 包装「选用」走盒型库口径（Spec §2.4）：不再查电池成品参数表。
+        return _pick_packaging_box(code, industry_key)
 
     # ① 产品参数
     try:
@@ -776,22 +848,95 @@ def pick_product(code: str) -> dict:
             "name": prow.get(cpq_match.COL_NAME, ""),
             "price": price, "price_note": price_note,
             "techparams_row": tech_row, "products_row": prod_row,
+            "techparams_columns": tech_param_columns(industry_key),
+            "techparams_source": tech_param_source(industry_key),
+            "industry": industry_key,
             "params": prow}
+
+
+def _pick_packaging_box(code: str, industry_key: str) -> dict:
+    """包装「选用」：盒型库口径 —— ④ 表头与行同源，盒型编码写进产品行（Spec §2.4）。
+
+    价格不由第 1 步取（盒型库没有成品价格），交由成本测算；绝不落回电池表的取价 SQL。
+    """
+    try:
+        box = cpq_packaging_match.load_box_type(code)
+    except cpq_packaging_match.QuoteKbUnavailable as e:
+        return {"ok": False, "error": "盒型库读取失败：" + str(e).splitlines()[0][:160]}
+    except Exception as e:                           # noqa: BLE001 - 原文回给前端
+        traceback.print_exc()
+        return {"ok": False, "error": "盒型库读取失败：" + str(e)}
+    if not box:
+        return {"ok": False, "error": "盒型库里找不到盒型编码 " + code}
+    tech_row = tech_param_row(industry_key, box)
+    by_norm = {_norm_key(k): ("" if v is None else str(v)) for k, v in box.items()}
+    prod_row = {}
+    for col in (FIXED_FORMS.get("s1_products") or {}).get("columns", []):
+        value = by_norm.get(_norm_key(col["key"]), "")
+        if value:
+            prod_row[col["key"]] = value
+    # 盒型编码必须写进产品行（可追溯）：落到「成品编码」列。
+    code_col = None
+    for col in (FIXED_FORMS.get("s1_products") or {}).get("columns", []):
+        if _norm_key(col["key"]) == _norm_key("成品编码"):
+            code_col = col["key"]
+            break
+    prod_row[code_col or "成品编码"] = code
+    return {"ok": True, "code": code,
+            "name": box.get("name") or "",
+            "price": "",
+            "price_note": "盒型库口径：第 1 步不取成品价格，价格由后续成本测算给出",
+            "techparams_row": tech_row, "products_row": prod_row,
+            "techparams_columns": tech_param_columns(industry_key),
+            "techparams_source": tech_param_source(industry_key),
+            "industry": industry_key,
+            "params": box}
 
 
 def _handle_match_products(tool_input: dict) -> str:
     """执行产品匹配：确定性打分 -> UI 事件渲染到左侧对话框 -> 给模型返回文字摘要。"""
     if not isinstance(tool_input, dict):
         return "match_products 入参必须是 JSON 对象"
+    # 入口按行业分流（Spec §2.3）：包装走报价侧盒型库匹配器 cpq_packaging_match
+    # （不再查电池成品参数表 product_para_value）；其余行业保持既有六维匹配逐字不变。
+    industry = _industry_of(None, tool_input.get("industry"))
+    # 工具这一路与页面那一路共用同一个按行业分流服务（Spec §5）：包装分流不再只写在这里。
+    # 门禁输入用整份 tool_input（键名与需求模板一致）：仍按包装 10 项必填判定。
+    if industry == PACKAGING_INDUSTRY:
+        payload = match_step1_by_industry(industry, tool_input, data={}, emit=None,
+                                          packaging=cpq_packaging_match)
+        if not payload.get("ok"):
+            if payload.get("stage") == "intent":
+                return ("❌ 需求缺少必备匹配参数：" + "、".join(payload.get("missing") or []) +
+                        "。**不允许开始匹配，也不要编造参数**。请提醒用户补充需求"
+                        "（" + "、".join(label for _key, label in step1_required(industry)) +
+                        " 必须齐全），补齐后再重新匹配。")
+            return ("❌ " + (payload.get("error") or "盒型库暂时不可用") +
+                    "。**不要编造盒型**，请如实告诉用户「盒型库读取失败，暂时无法给出推荐清单」，"
+                    "并请他联系管理员检查知识库连接。")
+        inputs = {key: tool_input.get(key) for key in cpq_packaging_match.MATCH_INPUT_KEYS}
+        box_res = {
+            "engine_version": payload.get("engine_version"),
+            "dimensions": payload.get("dimensions"),
+            "candidates": payload.get("candidates") or [],
+            "inputs_complete": payload.get("inputs_complete"),
+            "missing_inputs": payload.get("missing_inputs"),
+            "suggested_box_type": payload.get("suggested_box_type"),
+            "needs_new_tooling": payload.get("needs_new_tooling"),
+            "new_tooling_reason": payload.get("new_tooling_reason"),
+        }
+        return _render_box_match(inputs, box_res)
     req = {k: tool_input.get(k) for k in
            ("max_dimension", "dimension_tolerance_pct", "application_scope",
             "operating_temperature", "service_life", "hermeticity")}
     # 意图识别门槛：尺寸/应用范围/工作温度缺一不可，缺了不匹配
-    missing = _step1_missing(req)
+    # 门禁按行业取必填项：半导体/电池/电器是三项，包装是需求模板的 10 项必填
+    missing = step1_missing(req, industry=industry)
     if missing:
         return ("❌ 需求缺少必备匹配参数：" + "、".join(missing) +
                 "。**不允许开始匹配，也不要编造参数**。请提醒用户补充需求"
-                "（尺寸、应用范围/使用场景、工作温度三项必须齐全），补齐后再重新匹配。")
+                "（" + "、".join(label for _key, label in step1_required(industry)) +
+                " 必须齐全），补齐后再重新匹配。")
     try:
         res = cpq_match.match(req, top_n=tool_input.get("top_n") or 3)
     except Exception as e:
@@ -814,6 +959,8 @@ def _handle_match_products(tool_input: dict) -> str:
         "threshold": res["threshold"], "below_threshold": res["below_threshold"],
         "advice": res["advice"], "all_count": res["all_count"],
         "source": src,          # 取数出处：库、表、SQL、行数（前端展示，便于核对确实查了库）
+        # 非标判定（Spec §2.1）：总分阈值 + 关键维度下限，任一命中即触发。
+        "nonstandard": res.get("nonstandard"),
     })
 
     lines = [f"🔎 已查库：{src.get('sql', '')} —— {src.get('db', '')}，取回 {src.get('rows', 0)} 行。",
@@ -826,8 +973,133 @@ def _handle_match_products(tool_input: dict) -> str:
     if res["below_threshold"]:
         lines.append(f"最高分 {res['products'][0]['total']:g} 低于阈值 {res['threshold']:g}："
                      f"{res['advice']}")
+    ns = res.get("nonstandard") or {}
+    if ns.get("triggered"):
+        # 非标：如实说明为什么接不住，并给出可执行出口（新增工艺）。
+        why = "；".join(
+            f"{r.get('label') or r.get('key')} {float(r.get('actual') or 0):g} 分"
+            f"（下限 {float(r.get('threshold') or 0):g}）"
+            for r in (ns.get("reasons") or []))
+        lines.append(f"⚠ 判为非标：{why}。库里没有能直接接住的标品，"
+                     "建议**转技术工艺新增工艺/新增产品**后再回到报价（**不要编造产品**）。")
     lines.append("请等用户在左侧点「选用」确定产品后，再查 md_clm_material_cost_cnf 取价格填表；"
                  "**不要替用户擅自选定**。")
+    return "\n".join(lines)
+
+
+# --------------------------------------------------------------------------- #
+# 包装行业：盒型库候选渲染（与工艺侧同口径，Spec §2.3）
+# --------------------------------------------------------------------------- #
+#: 盒型五维的中文名（只用于展示；权重/门槛一律来自权重表，不在此写死数字）。
+_BOX_DIMENSION_LABELS = {
+    "size_range": "尺寸区间",
+    "fit_clearance": "配合间隙",
+    "face_paper_gsm": "面纸克重",
+    "closure_type": "闭合方式",
+    "v_groove": "V槽",
+}
+
+
+def _box_notes(cand: dict) -> list:
+    """候选的告警/淘汰原因（中文说明，供表格 warnings 与五维明细用）。"""
+    notes = []
+    if cand.get("out_of_range"):
+        notes.append("尺寸超出该盒型适用区间（已扣分）")
+    for reason in cand.get("reject_reasons") or []:
+        notes.append({
+            "fit_clearance_out_of_tolerance": "配合间隙超出容差",
+            "closure_type_mismatch": "闭合方式不匹配",
+            "gsm_unparsable": "盒型面纸克重不可解析",
+            "v_groove_required_but_unsupported": "需要 V 槽但该盒型不支持",
+        }.get(str(reason), str(reason)))
+    for dim in cand.get("undecidable_dimensions") or []:
+        notes.append("%s 数据缺失，无法判定" % _BOX_DIMENSION_LABELS.get(dim, dim))
+    if cand.get("status") == "needs_input":
+        notes.append("需求缺必填匹配输入")
+    return notes
+
+
+def _box_products(box_res: dict) -> list:
+    """把盒型候选转成前端既有候选表格的口径（code/name/total/detail/warnings）。"""
+    dims = box_res.get("dimensions") or []
+    products = []
+    for cand in box_res.get("candidates") or []:
+        notes = _box_notes(cand)
+        detail = {}
+        for d in dims:
+            dim = d["dimension"]
+            score = float((cand.get("dimension_scores") or {}).get(dim, 0.0))
+            weight = float(d.get("weight") or 0.0)
+            detail[dim] = {
+                "label": _BOX_DIMENSION_LABELS.get(dim, dim),
+                "score": round(score * 100, 1),
+                "weight": int(round(weight * 100)),
+                "reason": "；".join(notes) or "按盒型库权重表计分",
+                "weighted": round(score * weight * 100, 2),
+            }
+        products.append({
+            "code": cand.get("box_type_code") or "",
+            "name": cand.get("name") or cand.get("family") or "",
+            "total": round(float(cand.get("total_score") or 0.0) * 100, 1),
+            "detail": detail,
+            "warnings": notes,
+            "status": cand.get("status"),
+            "can_confirm": bool(cand.get("can_confirm")),
+        })
+    return products
+
+
+def _render_box_match(inputs: dict, box_res: dict) -> str:
+    """把盒型库候选渲染成 chat_candidates 事件，并给模型返回文字摘要。"""
+    products = _box_products(box_res)
+    weights = {}
+    for d in box_res.get("dimensions") or []:
+        weights[_BOX_DIMENSION_LABELS.get(d["dimension"], d["dimension"])] = \
+            "%d%%" % int(round(float(d.get("weight") or 0.0) * 100))
+    _ui_events().append({
+        "action": "chat_candidates", "step": 1, "industry": PACKAGING_INDUSTRY,
+        "requirement": {k: v for k, v in inputs.items() if str(v or "").strip()},
+        "products": products, "weights": weights,
+        "threshold": None,
+        # 盒型库没有「总分阈值」这一说：接不住由 needs_new_tooling 决定，不在此另写数字。
+        "below_threshold": bool(box_res.get("needs_new_tooling")),
+        "advice": "", "all_count": len(box_res.get("candidates") or []),
+        "source": {"db": DB_NAME, "table": "kb_packaging_box_type",
+                   "sql": "SELECT * FROM kb_packaging_box_type",
+                   "rows": len(box_res.get("candidates") or [])},
+        # 盒型库口径（Spec §2.3，前端据此画表格与出口）
+        "engine_version": box_res.get("engine_version"),
+        "dimensions": box_res.get("dimensions"),
+        "inputs_complete": box_res.get("inputs_complete"),
+        "missing_inputs": box_res.get("missing_inputs"),
+        "suggested_box_type": box_res.get("suggested_box_type"),
+        "needs_new_tooling": box_res.get("needs_new_tooling"),
+        "new_tooling_reason": box_res.get("new_tooling_reason"),
+        "candidates": box_res.get("candidates"),
+    })
+    # 一条候选都不可确认时不得写「推荐 TopN…供点选」：如实说成仅供参考。
+    if box_res.get("needs_new_tooling"):
+        lines = ["🔎 已查盒型库 kb_packaging_box_type（%s）：共评估 %d 个盒型，"
+                 "按五维加权评分列出候选供参考（**均不可确认**，不可照此选定）："
+                 % (box_res.get("engine_version") or "",
+                    len(box_res.get("candidates") or []))]
+    else:
+        lines = ["🔎 已查盒型库 kb_packaging_box_type（%s）：共评估 %d 个盒型，"
+                 "按五维加权评分推荐 Top%d（已渲染到左侧供用户点选）："
+                 % (box_res.get("engine_version") or "", len(box_res.get("candidates") or []),
+                    len(products))]
+    for i, p in enumerate(products, 1):
+        ds = "；".join("%s%s" % (v["label"], ("%g" % v["score"]))
+                       for v in p["detail"].values())
+        lines.append("%d. %s %s　总分 %g　（%s）" % (i, p["code"], p["name"], p["total"], ds))
+        for w in p["warnings"]:
+            lines.append("   ⚠ %s" % w)
+    if box_res.get("needs_new_tooling"):
+        lines.append("⚠ 盒型库里**没有适配**的盒型（原因：%s）。请**转技术工艺**新增盒型后再回到报价；"
+                     "**不要编造盒型编码或尺寸**。"
+                     % (box_res.get("new_tooling_reason") or "no_confirmable_candidate"))
+    else:
+        lines.append("请等用户在左侧点「选用」确定盒型后，再查价格填表；**不要替用户擅自选定**。")
     return "\n".join(lines)
 
 
@@ -860,30 +1132,212 @@ _STEP1_EVAL_SYS = (
 _STEP1_REQ_KEYS = ("max_dimension", "dimension_tolerance_pct", "application_scope",
                    "operating_temperature", "service_life", "hermeticity")
 
-# 意图识别硬性门槛：这三项缺一不可，缺了就提醒用户补需求，不查库/不推荐/不填表
-_STEP1_REQUIRED = (("max_dimension", "尺寸"),
-                   ("application_scope", "应用范围/使用场景"),
-                   ("operating_temperature", "工作温度"))
+# ---------------------------------------------------------------------------
+# 需求完整性门禁（**按行业**取必填项）
+#
+# 报价助手原来把门禁硬编码成半导体口径（尺寸/应用范围·使用场景/工作温度），
+# 包装需求（盒型/三边内径/面纸克重…）本就不适用「工作温度」，却被判「需求信息不齐」，
+# 链路停在意图识别。现在必填项按行业取：
+#   · 半导体/电池/电器 —— 沿用既有三项（它们是产品匹配的**输入**，不是需求模板字段，
+#     `required_keys('semiconductor')` 是另外 14 个键，不许替换）；
+#   · 包装 —— 由 industry_templates 的需求模板派生（10 项必填，中文标签）。
+# 行业清单唯一来源 cpq_industries.INDUSTRY_KEYS，不在此另写行业数组。
+# ---------------------------------------------------------------------------
+
+#: 报价助手一贯的匹配门禁三项（半导体/电池/电器），逐字不变。
+_GATE_MATCH_REQUIRED = (("max_dimension", "尺寸"),
+                        ("application_scope", "应用范围/使用场景"),
+                        ("operating_temperature", "工作温度"))
+
+#: 需要按行业模板取必填项的门禁（当前只有包装）。
+PACKAGING_INDUSTRY = "packaging"
 
 
-def _step1_missing(req: dict) -> list:
-    return [label for key, label in _STEP1_REQUIRED
+def _template_gate_required(industry: str) -> tuple:
+    """按行业模板生成门禁必填项：key 与必填集合取 required_keys，标签取 labels（中文）。
+
+    包装模板保证每个必填项都有中文标签；标签缺失时不静默回退成原始 key（红测 A5 会抓）。"""
+    labels = quote_industry_templates.labels(industry)
+    return tuple((key, labels.get(key) or key)
+                 for key in quote_industry_templates.required_keys(industry))
+
+
+def _build_step1_required_by_industry() -> dict:
+    """行业 → 门禁必填项 (key, 中文标签)。行业清单来自 cpq_industries，不另写数组。"""
+    table = {key: _GATE_MATCH_REQUIRED for key in cpq_industries.INDUSTRY_KEYS}
+    if PACKAGING_INDUSTRY in table:
+        table[PACKAGING_INDUSTRY] = _template_gate_required(PACKAGING_INDUSTRY)
+    return table
+
+
+STEP1_REQUIRED_BY_INDUSTRY: dict = _build_step1_required_by_industry()
+
+
+def _industry_of(req=None, industry=None) -> str:
+    """行业来源优先级（Spec §3.2）：请求体显式 industry → 需求里的 industry → 默认行业。
+
+    只有「非空且合法」的显式值才生效；未知/空/历史键（flexible）一律落 DEFAULT_INDUSTRY。"""
+    candidates = (industry, (req or {}).get("industry") if isinstance(req, dict) else None)
+    for value in candidates:
+        key = str(value or "").strip().lower()
+        if key and quote_industry_templates.normalize(key) == key:
+            return key
+    return quote_industry_templates.normalize(None)
+
+
+def step1_required(industry=None) -> tuple:
+    """第 1 步需求完整性门禁的必填项 —— **按行业**取 (key, 中文标签)。
+
+    必填项唯一来源是行业模板：包装取 `required_keys('packaging')` 与 `labels('packaging')`；
+    半导体/电池/电器沿用既有三项（尺寸 / 应用范围·使用场景 / 工作温度）。
+    未知、空、历史键一律落 `industry_templates.DEFAULT_INDUSTRY`，不抛异常。"""
+    return STEP1_REQUIRED_BY_INDUSTRY[quote_industry_templates.normalize(industry)]
+
+
+def step1_missing(req: dict, *, industry=None) -> list:
+    """该**行业**下缺哪些必填项（返回缺失项的中文标签）。
+
+    不传行业时按 `industry_templates.DEFAULT_INDUSTRY`，既有调用点不受影响。"""
+    return [label for key, label in step1_required(_industry_of(req, industry))
             if not str((req or {}).get(key) or "").strip()]
 
 
-def _parse_step1_json(out: str):
+# ---------------------------------------------------------------------------
+# ④产品技术参数（s1_techparams / s2_techparams）：事实源按行业分流
+#
+# 半导体/电池/电器的事实源仍是《亿纬锂能DA梳理》的成品参数表（clm_calc_product_tech）；
+# 包装换成盒型库（kb_packaging_box_type）—— 电池表里不可能有盒型的尺寸区间/灰板厚度/闭合方式。
+# ---------------------------------------------------------------------------
+
+#: 半导体/电池/电器（以及默认行业）沿用的成品参数字典事实源。
+_DA_PRODUCT_SOURCE = "clm_calc_product_tech"
+
+#: 行业 → ④产品技术参数的事实源标识。
+_PRODUCT_SOURCES: dict = {
+    "semiconductor": _DA_PRODUCT_SOURCE,
+    "battery": _DA_PRODUCT_SOURCE,
+    "appliance": _DA_PRODUCT_SOURCE,
+    PACKAGING_INDUSTRY: "kb_packaging_box_type",
+}
+
+#: 盒型库（kb_packaging_box_type）的技术参数列：key = 表列名，label = 业务中文名。
+#: 表结构见 tech_app/backend/storage/da_schema.sql；这里只列 ④ 表要展示的那些列。
+_PACKAGING_BOX_COLUMNS = (
+    ("box_type_code", "盒型编码"),
+    ("name", "盒型名称"),
+    ("inner_length", "成品内长（mm）"),
+    ("inner_width", "成品内宽（mm）"),
+    ("inner_height", "成品内高（mm）"),
+    ("material", "材料"),
+    ("grey_board", "灰板"),
+    ("face_paper", "面纸"),
+    ("lining_paper", "里纸"),
+    ("insert_type", "内衬类型"),
+    ("magnetic", "磁吸"),
+    ("collapsible", "可折叠"),
+    ("lamination", "覆膜"),
+    ("hot_stamping", "烫金"),
+    ("family", "盒型族"),
+    ("size_l_min", "内长下限（mm）"),
+    ("size_l_max", "内长上限（mm）"),
+    ("size_w_min", "内宽下限（mm）"),
+    ("size_w_max", "内宽上限（mm）"),
+    ("size_h_min", "内高下限（mm）"),
+    ("size_h_max", "内高上限（mm）"),
+    ("fit_clearance", "配合间隙（mm/单边）"),
+    ("grey_board_thickness", "灰板厚度（mm）"),
+    ("face_paper_gsm", "面纸克重（g/m²）"),
+    ("closure_type", "闭合方式"),
+    ("part_count", "部件数"),
+    ("v_groove", "V槽"),
+    ("hand_mount_ratio", "手裱比例"),
+    ("standard_seconds", "标准工时（秒/个）"),
+    ("automation_level", "自动化等级"),
+    ("applicable_industries", "适用行业"),
+    ("business_status", "业务状态"),
+)
+
+
+def tech_param_source(industry=None) -> str:
+    """该行业 ④产品技术参数 的事实源标识（行业未知/空 → 默认行业）。"""
+    return _PRODUCT_SOURCES[quote_industry_templates.normalize(industry)]
+
+
+def tech_param_columns(industry=None) -> list:
+    """该行业 ④产品技术参数 的表头定义：[{"key", "label"}, …]，label 一律中文。
+
+    半导体/电池/电器取成品参数字典（product_params）的 code/name；包装取盒型库的列定义。"""
+    key = quote_industry_templates.normalize(industry)
+    if key == PACKAGING_INDUSTRY:
+        return [{"key": k, "label": label} for k, label in _PACKAGING_BOX_COLUMNS]
+    fields = quote_product_params.spec().get("fields") or []
+    return [{"key": str(f.get("code")), "label": str(f.get("name") or f.get("code"))}
+            for f in fields if f.get("code")]
+
+
+def tech_param_row(industry=None, product=None) -> dict:
+    """由选中的产品 / 盒型生成 ④产品技术参数的一行；不足则返回 {}，**绝不编造**。"""
+    key = quote_industry_templates.normalize(industry)
+    record = product if isinstance(product, dict) else {}
+    if key == PACKAGING_INDUSTRY:
+        if not str(record.get("box_type_code") or "").strip():
+            return {}
+        return {col["key"]: ("" if record.get(col["key"]) is None else str(record.get(col["key"])))
+                for col in tech_param_columns(key)}
+    row = {}
+    for col in (FIXED_FORMS.get("s1_techparams") or {}).get("columns", []):
+        value = record.get(col["key"])
+        if value not in (None, ""):
+            row[col["key"]] = str(value)
+    return row
+
+
+def _step1_intent_keys(industry=None) -> tuple:
+    """意图识别要模型提取的字段 —— 按行业：包装是需求模板的 10 项必填，其余五个匹配参数。"""
+    if quote_industry_templates.normalize(industry) == PACKAGING_INDUSTRY:
+        return tuple(key for key, _label in step1_required(industry))
+    return tuple(_STEP1_REQ_KEYS)
+
+
+def _step1_eval_sys(industry=None) -> str:
+    """意图识别的系统提示 —— 按行业给出要提取的字段。
+
+    半导体/电池/电器**逐字沿用**既有的五个匹配参数提示；包装换成需求模板的必填项，
+    否则包装需求会提取不出包装字段、门禁必然全缺（这正是本批要修的链路）。"""
+    if quote_industry_templates.normalize(industry) != PACKAGING_INDUSTRY:
+        return _STEP1_EVAL_SYS
+    pairs = step1_required(industry)
+    guide = "；".join("%s（%s）" % (label, key) for key, label in pairs)
+    sample = "{" + ", ".join('"%s": ""' % key for key, _label in pairs) + \
+             ', "comment": "一句话说明识别结果"}'
+    return (
+        "你是报价系统第 1 步的**需求意图识别器**。输入只有用户的需求文本。\n"
+        "你的唯一任务：从需求文本里提取下列**包装需求**字段，判断信息是否齐全。"
+        "**不要做任何别的事**——不查数据库、不推荐产品、不填任何表单、不给建议方案。\n"
+        "字段（业务名（JSON 键））：" + guide + "\n"
+        "**输出分两段**：\n"
+        "第一段：用 1~3 句话说明你从需求里读到了哪些字段、还缺哪些"
+        "（这段会实时展示给用户，用自然中文，不要写 JSON、不要列表格、不要提具体产品）。\n"
+        "第二段：另起一行只写 " + _JSON_MARK + " ，然后输出一个 JSON 对象，格式：\n" +
+        sample + "\n" +
+        "值必须忠实于需求文本，没提到的一律留空字符串，**绝对不要编造或推测**。"
+    )
+
+
+def _parse_step1_json(out: str, keys=None):
     """解析大模型的一次性评估输出；失败返回 (None, '')。
 
     尽量宽容：剥掉 <think> 思考段与 ``` 代码围栏、在全文里找所有配平的 {...} 逐个试解析
     （取最后一个含预期键的），最后再对「被 max_tokens 截断的 JSON」做补右括号抢救。"""
+    keys = tuple(keys or _STEP1_REQ_KEYS)
     s = (out or "").strip()
     s = re.sub(r"<think>.*?(?:</think>|$)", "", s, flags=re.S).strip()
     s = re.sub(r"```[a-zA-Z]*", "", s).strip()
 
     def _accept(obj):
-        if not isinstance(obj, dict) or not any(k in obj for k in _STEP1_REQ_KEYS):
+        if not isinstance(obj, dict) or not any(k in obj for k in keys):
             return None
-        req = {k: obj.get(k) for k in _STEP1_REQ_KEYS}
+        req = {k: obj.get(k) for k in keys}
         return req, str(obj.get("comment") or "").strip()
 
     # 全文扫描所有配平的顶层 {...}，从后往前试（答案通常在思考/说明之后）
@@ -926,9 +1380,9 @@ def _parse_step1_json(out: str):
 def _step1_visible_text(raw: str) -> str:
     """流式输出里应展示给用户的部分：===JSON=== 之前的散文（并剥掉思考段）。"""
     s = re.sub(r"<think>.*?(?:</think>|$)", "", raw or "", flags=re.S)
-    cut = s.find(_JSON_MARK)
-    if cut >= 0:
-        s = s[:cut]
+    marker = re.search(r"={2,}\s*JSON\s*=*", s, re.I)
+    if marker:
+        s = s[:marker.start()]
     # 模型偶尔不写分隔符直接给 JSON：遇到裸的 { 就截断，别把 JSON 喷给用户
     brace = s.find("{")
     if brace >= 0:
@@ -936,11 +1390,124 @@ def _step1_visible_text(raw: str) -> str:
     return s
 
 
+# ---------------------------------------------------------------------------
+# 第 1 步「匹配段」的按行业分流（Spec
+# docs/specs/quick-quote-entry-routing-and-packaging-isolation.md §5）
+#
+# 以前包装分流只写在 Agent 工具 `_handle_match_products()` 里；页面真正调的
+# `/api/step1/match`（phase=match）那条路**没有**分流，无条件
+# `SELECT * FROM product_para_value` —— 于是包装需求被 19 条电池成品打成分。
+# 现在两个入口都走同一个函数：`match_step1_by_industry()`。
+# ---------------------------------------------------------------------------
+
+def step1_match_packaging(req, *, emit=None, packaging=None) -> dict:
+    """包装的「匹配段」：候选只来自报价侧盒型库，绝不查电池成品表。
+
+    `product_para_value` / 六维评分在这条路上**一次都不出现**（Spec §5 硬隔离）；
+    盒型库不可用时如实报错，不静默降级成空候选（空候选会被当成"没有可用的盒型"）。
+    """
+    pkg = packaging or cpq_packaging_match
+    req = req if isinstance(req, dict) else {}
+    missing = step1_missing(req, industry=PACKAGING_INDUSTRY)
+    if missing:
+        return {"ok": False, "stage": "intent", "industry": PACKAGING_INDUSTRY,
+                "missing": missing,
+                "required": [label for _key, label in step1_required(PACKAGING_INDUSTRY)],
+                "error": "需求缺少必备匹配参数：" + "、".join(missing)}
+    if emit:
+        emit({"type": "stage", "text": "查询盒型库 kb_packaging_box_type（包装口径，不查电池成品表）"})
+    inputs = {key: req.get(key) for key in pkg.MATCH_INPUT_KEYS}
+    try:
+        box_res = pkg.match_box_types(inputs)
+    except Exception as exc:                                    # noqa: BLE001 - 原文上报
+        traceback.print_exc()
+        return {"ok": False, "stage": "kb", "industry": PACKAGING_INDUSTRY,
+                "error": "盒型库读取失败，暂时无法推荐："
+                         + str(exc).splitlines()[0][:160]}
+    products = _box_products(box_res)
+    weights = {}
+    for d in box_res.get("dimensions") or []:
+        weights[_BOX_DIMENSION_LABELS.get(d["dimension"], d["dimension"])] = \
+            "%d%%" % int(round(float(d.get("weight") or 0.0) * 100))
+    needs_new = bool(box_res.get("needs_new_tooling"))
+    return {
+        "ok": True, "stage": "match", "industry": PACKAGING_INDUSTRY,
+        "requirement": {k: v for k, v in req.items() if str(v or "").strip()},
+        "comment": "",
+        "products": products, "weights": weights,
+        "threshold": None,               # 盒型库没有「总分阈值」：接不住由 needs_new_tooling 决定
+        "below_threshold": needs_new,
+        "advice": ("盒型库里没有可确认的现有盒型（%s），需要新制评估。"
+                   % (box_res.get("new_tooling_reason") or "无合规候选")) if needs_new else "",
+        "all_count": len(box_res.get("candidates") or []),
+        "source": {"db": DB_NAME, "table": "kb_packaging_box_type",
+                   "sql": "SELECT * FROM kb_packaging_box_type",
+                   "rows": len(box_res.get("candidates") or [])},
+        "engine_version": box_res.get("engine_version"),
+        "dimensions": box_res.get("dimensions"),
+        "inputs_complete": box_res.get("inputs_complete"),
+        "missing_inputs": box_res.get("missing_inputs"),
+        "suggested_box_type": box_res.get("suggested_box_type"),
+        "needs_new_tooling": box_res.get("needs_new_tooling"),
+        "new_tooling_reason": box_res.get("new_tooling_reason"),
+        "candidates": box_res.get("candidates"),
+    }
+
+
+def step1_match_battery(req, *, data=None, emit=None, trace=None,
+                        product_table=None) -> dict:
+    """其余行业的「匹配段」：查 `product_para_value` + 六维加权评分（既有口径逐字不变）。"""
+    def _trace(msg):
+        if callable(trace):
+            trace(msg)
+
+    data = data if isinstance(data, dict) else {}
+    table = product_table or cpq_match.PRODUCT_TABLE
+    sql = f"SELECT * FROM {table}"
+    if emit:
+        emit({"type": "stage", "text": "查询产品参数值表（远程 Postgres）"})
+    t = time.perf_counter()
+    try:
+        cols, rows = cpq_db.run_select(sql, cpq_match.FETCH_LIMIT)
+    except Exception as e:
+        _trace(f"查库失败，耗时 {time.perf_counter() - t:.2f}s：{str(e).splitlines()[0][:120]}")
+        return {"ok": False, "stage": "db",
+                "error": f"读取 {table} 失败：{str(e).splitlines()[0][:160]}"}
+    _trace(f"查库完成：{len(rows)} 行，耗时 {time.perf_counter() - t:.2f}s")
+    if emit:
+        emit({"type": "stage", "text": f"已取回 {len(rows)} 行，正在按六维加权规则评分…"})
+    if not rows:
+        return {"ok": False, "stage": "db",
+                "error": "产品参数值表为空，没有可匹配的标品，建议转入定制评估。"}
+    t = time.perf_counter()
+    match_res = cpq_match.match(req, top_n=3, data=(cols, rows))
+    match_res["requirement"] = {k: v for k, v in req.items() if str(v or "").strip()}
+    match_res["comment"] = data.get("comment") or ""
+    _trace(f"六维评分完成，耗时 {time.perf_counter() - t:.2f}s")
+    return match_res
+
+
+def match_step1_by_industry(industry_key, req, *, data=None, emit=None,
+                            packaging=None, product_table=None, trace=None) -> dict:
+    """第 1 步「匹配段」的**唯一**按行业分流服务（Spec §5）。
+
+    页面入口（`POST /api/step1/match`，phase=match）与 Agent 工具（`match_products`）
+    都调它 —— 两处不再各维护一份分流。包装那一支只碰报价侧盒型库；其余行业保持既有
+    六维匹配逐字不变。
+    """
+    key = _industry_of(None, industry_key)
+    if key == PACKAGING_INDUSTRY:
+        return step1_match_packaging(req, emit=emit, packaging=packaging)
+    return step1_match_battery(req, data=data, emit=emit, trace=trace,
+                               product_table=product_table)
+
+
 def _handle_step1_match(data: dict, emit=None) -> dict:
     """第 1 步，分两段调用（phase）：
 
-      phase="intent"（默认）—— **一次**大模型调用：只从需求文本提取五个参数并判断完整性。
-          不查库、不推荐、不填表。缺 尺寸/应用范围/工作温度 任一项返回 stage="intent"。
+      phase="intent"（默认）—— **一次**大模型调用：只从需求文本提取该行业的必填参数并判断完整性。
+          不查库、不推荐、不填表。缺必填项（半导体/电池/电器是尺寸·应用范围·工作温度三项，
+          包装是需求模板的 10 项）返回 stage="intent"。
           通过则返回 requirement，供随后的 match 段直接复用。
       phase="match" —— 拿着 intent 段给的 requirement **纯查库 + 六维加权评分**，
           不再调用大模型（所以整个第 1 步的产品匹配总共只花一次模型调用）。
@@ -965,33 +1532,27 @@ def _handle_step1_match(data: dict, emit=None) -> dict:
         req = data.get("requirement")
         if not isinstance(req, dict) or not req:
             return {"ok": False, "error": "缺少需求参数（requirement），无法匹配"}
-        sql = f"SELECT * FROM {cpq_match.PRODUCT_TABLE}"
-        _say({"type": "stage", "text": "查询产品参数值表（远程 Postgres）"})
-        t = time.perf_counter()
-        try:
-            cols, rows = cpq_db.run_select(sql, cpq_match.FETCH_LIMIT)
-        except Exception as e:
-            _trace(f"查库失败，耗时 {time.perf_counter() - t:.2f}s：{str(e).splitlines()[0][:120]}")
-            return {"ok": False, "stage": "db",
-                    "error": f"读取 {cpq_match.PRODUCT_TABLE} 失败："
-                             f"{str(e).splitlines()[0][:160]}"}
-        _trace(f"查库完成：{len(rows)} 行，耗时 {time.perf_counter() - t:.2f}s")
-        _say({"type": "stage", "text": f"已取回 {len(rows)} 行，正在按六维加权规则评分…"})
-        if not rows:
-            return {"ok": False, "stage": "db",
-                    "error": "产品参数值表为空，没有可匹配的标品，建议转入定制评估。"}
-        t = time.perf_counter()
-        match_res = cpq_match.match(req, top_n=3, data=(cols, rows))
-        match_res["requirement"] = {k: v for k, v in req.items() if str(v or "").strip()}
-        match_res["comment"] = data.get("comment") or ""
-        _trace(f"六维评分完成，耗时 {time.perf_counter() - t:.2f}s；总耗时 {time.perf_counter() - t0:.2f}s")
+        # 按行业分流（Spec quick-quote-entry-routing-and-packaging-isolation.md §5）：
+        # 包装那一支只走报价侧盒型库 cpq_packaging_match，并且必须发生在构造
+        # product_para_value 的 SQL **之前** —— 否则包装需求又会去查电池成品表。
+        # 分流实现只有一份（match_step1_by_industry），Agent 工具 match_products 也走它。
+        match_res = match_step1_by_industry(
+            _industry_of(None, data.get("industry") or req.get("industry")), req,
+            data=data, emit=emit, packaging=cpq_packaging_match,
+            product_table=cpq_match.PRODUCT_TABLE, trace=_trace)
+        _trace(f"匹配段完成，总耗时 {time.perf_counter() - t0:.2f}s")
         return match_res
 
     # ===================== ① 识别段：一次大模型调用 =====================
     text = (data.get("text") or "").strip()
     if not text:
         return {"ok": False, "error": "缺少需求文本"}
-    _trace(f"开始：需求文本 {len(text)} 字")
+    # 行业来源优先级：请求体显式 industry → 需求里的 industry → 默认行业（Spec §3.2）
+    industry_key = _industry_of(None, data.get("industry"))
+    # 行业与需求不一致时的软提示（Spec §3.3）：纯字符串匹配，旁路，不改门禁/匹配结果。
+    hint = cpq_industries.industry_hint(text, industry_key)
+    _trace(f"开始：需求文本 {len(text)} 字，行业 {industry_key}"
+           + (f"，需求更像 {hint['suggested']}" if hint else ""))
 
     b = bridge_for((data.get("sid") or "").strip(), create=False) or bridge
     if b is None or b.conv.model == NO_MODEL_ID:
@@ -1007,7 +1568,8 @@ def _handle_step1_match(data: dict, emit=None) -> dict:
         if emit:
             shown = 0
             for ev in stream_message(
-                    b.conv.client, [{"role": "user", "content": prompt}], _STEP1_EVAL_SYS,
+                    b.conv.client, [{"role": "user", "content": prompt}],
+                    _step1_eval_sys(industry_key),
                     model=b.conv.model, tools=[], max_tokens=2000):
                 if ev.get("type") == "text_delta":
                     out += ev.get("text", "")
@@ -1021,7 +1583,8 @@ def _handle_step1_match(data: dict, emit=None) -> dict:
         else:
             from open_claude.api import complete
             res = complete(
-                b.conv.client, [{"role": "user", "content": prompt}], _STEP1_EVAL_SYS,
+                b.conv.client, [{"role": "user", "content": prompt}],
+                _step1_eval_sys(industry_key),
                 model=b.conv.model, max_tokens=2000)
             out = "".join(bk.get("text", "") for bk in res.get("content", [])).strip()
     except Exception as e:
@@ -1032,22 +1595,27 @@ def _handle_step1_match(data: dict, emit=None) -> dict:
     if not out:
         return {"ok": False, "stage": "llm",
                 "error": "需求识别返回为空，请重试或人工填写需求参数。"}
-    req, comment = _parse_step1_json(out)
+    req, comment = _parse_step1_json(out, _step1_intent_keys(industry_key))
     if req is None:
         _trace("输出不是有效 JSON，放弃。原文前 400 字：" + out[:400].replace("\n", "⏎"))
         return {"ok": False, "stage": "llm",
                 "error": "需求识别输出无法解析（不是有效 JSON），请重试或人工填写需求参数。"}
 
-    missing = _step1_missing(req)
+    missing = step1_missing(req, industry=industry_key)
     if missing:
         _trace("需求缺少 " + "、".join(missing) + "，不查库、不推荐、不填表")
         return {"ok": False, "stage": "intent", "missing": missing,
+                "industry": industry_key,
+                "industry_hint": hint,
+                "required": [label for _key, label in step1_required(industry_key)],
                 "requirement": {k: v for k, v in req.items() if str(v or "").strip()},
                 "comment": comment,
                 "error": "需求缺少必备匹配参数：" + "、".join(missing)}
 
     _trace(f"识别通过，参数齐全；总耗时 {time.perf_counter() - t0:.2f}s")
-    return {"ok": True, "stage": "intent_ok", "requirement": req, "comment": comment}
+    return {"ok": True, "stage": "intent_ok", "industry": industry_key,
+            "industry_hint": hint,
+            "requirement": req, "comment": comment}
 
 
 # ---------------------------------------------------------------------------
@@ -1062,7 +1630,8 @@ def _num(v):
 
 
 def _fmt_num(x) -> str:
-    return str(int(x)) if float(x).is_integer() else str(round(float(x), 2))
+    from cpq_money import money
+    return '%.2f' % money(x)
 
 
 def _extract_json_obj(out: str):
@@ -1098,6 +1667,44 @@ def _extract_json_obj(out: str):
 #           产品信息 + 产品技术参数 + 付款里程碑 + 物流信息 算「其他加价」。
 #   规则取数走纯 SQL（确定性），模型只负责按规则语义算金额并说明命中过程。
 # ---------------------------------------------------------------------------
+
+# 包装定价入口（包装第 8 批，Spec §4.4）：与三个原行业的 /api/markup/fill 并存，
+# **不依赖大模型** —— 包装的定价口径是确定的除式（成本 ÷ (1-毛利率)），不由模型决定。
+# "无模型"模式下这一条路径也必须能算，这是包装与三行业定价路径的根本区别。
+PACKAGING_QUOTE_PRICE_PATH = "/api/packaging-quote/price"
+
+# 快速报价标准案例列表（逆向快速报价第 1 批，Spec §2.6）：只读、只走报价侧。
+# 这里的字面量必须与 cpq_quick_quote_case.QUICK_QUOTE_CASES_PATH 同值（那里是唯一
+# 事实源）；_handle_quick_quote_cases() 每次都会比对一次，两处写死也不会悄悄漂移。
+QUICK_QUOTE_CASES_PATH = "/api/quick-quote/cases"
+
+# 快速报价案例维护（逆向快速报价第 12 批，Spec §2.4）：两条**写**路由。路径模板的唯一事实源
+# 仍是 cpq_quick_quote_case.QUICK_QUOTE_CASE_*_PATH（这里不写第二份字面量，正则由模板生成）。
+QUICK_QUOTE_CASE_FIELDS_PATH = cpq_quick_quote_case.QUICK_QUOTE_CASE_FIELDS_PATH
+QUICK_QUOTE_CASE_REVIEW_PATH = cpq_quick_quote_case.QUICK_QUOTE_CASE_REVIEW_PATH
+
+
+def _case_action_regex():
+    """「模板 → 正则」：把 {case_code} 换成具名组，动作闭集由模板尾段推导（Spec §2.4）。"""
+    fields = QUICK_QUOTE_CASE_FIELDS_PATH
+    review = QUICK_QUOTE_CASE_REVIEW_PATH
+    head, _, tail = fields.partition("{case_code}")
+    head_review, _, tail_review = review.partition("{case_code}")
+    if head != head_review:                                      # pragma: no cover - 防御
+        raise ValueError("两条案例维护路由必须共用同一个前缀：%r / %r" % (fields, review))
+    actions = sorted({tail.strip("/"), tail_review.strip("/")})
+    return re.compile("^" + re.escape(head) + "(?P<case_code>[^/]+)/"
+                      + "(?P<action>" + "|".join(re.escape(a) for a in actions) + ")$")
+
+
+QUICK_QUOTE_CASE_ACTION_RE = _case_action_regex()
+
+#: 快速报价当前的能力边界：接口与前端共用同一份文案，不各写一句。
+_QUICK_QUOTE_NOTES = (
+    "本接口只给标准案例库的现状与资格；检索排序、差异价、出价门槛与文件解析在后三批。",
+    "演示数据（demo）与未分类数据（unknown）只用于展示，永远不能用于快速报价。",
+    "从报价沉淀出来的案例默认是草稿，人工审到「已审核」之后才会进可用列表。",
+)
 
 # context = 发给模型的上下文分区。前面步骤的信息一律带全（缺了规则就算不出来），
 # 只是各步的**主依据**不同：第 3 步看产品与技术参数，第 4 步还要看基本信息/目的地/付款/物流。
@@ -1267,6 +1874,7 @@ def _handle_markup_fill(data: dict, emit=None) -> dict:
     _trace(f"③ 完成：命中 {len(markup)} 条规则，{len(prod_add)} 个产品的{col}；"
            f"总耗时 {time.perf_counter() - t0:.2f}s")
     return {"ok": True, "step": step, "column": col, "markup": markup,
+            "rules":rules,
             "product_markup": prod_add, "rule_count": len(rules),
             "matched_products": matched, "no_code_products": no_code,
             "product_count": len(products),
@@ -1310,6 +1918,232 @@ _SQL_FORBIDDEN = re.compile(
 # 表访问边界：报价助手做数据提取时，只能查 亿纬锂能DA梳理 配置助手页/规则助手页 的表（md_* 主数据），
 # 报价助手页的实际业务表（clm_calc_* 价格测算单 / clm_quote_* 报价单）是「导入数据库」的写入目标，禁止查询。
 _SQL_BLOCKED_TABLES = re.compile(r"\bclm_(?:calc|quote)_\w+", re.IGNORECASE)
+
+
+def _handle_packaging_quote_price(data: dict, emit=None) -> dict:
+    """POST /api/packaging-quote/price —— 包装定价（**不依赖大模型**）。
+
+    入参：``{"package": {...}, "gross_margin_rate": …, "markup_rate": …, "pricing_mode": …,
+    "addons": [...], "discount": {...}, "tax_rate": …}``；出参：
+    ``{"ok": True, "quote": …, "sections": …, "document": …}`` /
+    ``{"ok": False, "error": …}``（失败**不抛给调用方**）。
+
+    算法只有一份：``cpq_packaging_quote.price()`` —— 路由、Agent 工具、这里都调它。
+    """
+    data = data if isinstance(data, dict) else {}
+    try:
+        import cpq_packaging_quote as pkg_quote
+        package = data.get("package") if isinstance(data.get("package"), dict) else {}
+        kwargs = {}
+        if "gross_margin_rate" in data:
+            kwargs["gross_margin_rate"] = data.get("gross_margin_rate")
+        if "markup_rate" in data:
+            kwargs["markup_rate"] = data.get("markup_rate")
+        if data.get("pricing_mode"):
+            kwargs["pricing_mode"] = data.get("pricing_mode")
+        if "addons" in data:
+            kwargs["addons"] = data.get("addons")
+        if "discount" in data:
+            kwargs["discount"] = data.get("discount")
+        if "tax_rate" in data:
+            kwargs["tax_rate"] = data.get("tax_rate")
+        if "quote_quantity" in data:
+            kwargs["quote_quantity"] = data.get("quote_quantity")
+        # 草稿 / 正式的分界（Spec packaging-quote-draft-and-card-visibility §2.2）：
+        # 缺省 False = 出草稿；只有显式 publish=True 才要求缺口清零。
+        kwargs["publish"] = bool(data.get("publish"))
+        quote = pkg_quote.price(package, **kwargs)
+        return {"ok": True, "quote": quote, "sections": pkg_quote.sections(quote),
+                "document": pkg_quote.document(quote)}
+    except Exception as exc:                                   # noqa: BLE001 - 失败要回给调用方
+        return {"ok": False, "error": str(exc) or "包装定价失败"}
+
+
+def _handle_quick_quote_cases(params=None) -> dict:
+    """GET /api/quick-quote/cases —— 标准报价案例列表 + 资格 + 提示（只读）。
+
+    出参：``{"ok": True, "engine_version", "industry", "quote_modes", "steps",
+    "cases", "case", "case_total", "eligible_total", "notes"}``；库不可用时
+    ``{"ok": False, "error": …}``（由调用方按 503 回 —— **不回落空列表**，空列表会被
+    当成"库里没有可复用的成交案例"）。
+
+    只走报价侧取数：不转调技术工艺、也不碰既有加价链路（Spec §2.6）。
+    """
+    query = params if isinstance(params, dict) else {}
+
+    def arg(name, default=""):
+        got = query.get(name)
+        if isinstance(got, (list, tuple)):
+            got = got[0] if got else default
+        return str(got if got is not None else default).strip()
+
+    if QUICK_QUOTE_CASES_PATH != cpq_quick_quote_case.QUICK_QUOTE_CASES_PATH:  # pragma: no cover
+        return {"ok": False, "error": "快速报价案例路由常量与 cpq_quick_quote_case 不一致"}
+    include_expired = arg("include_expired", "1").lower() not in ("0", "false", "no")
+    wanted = arg("case_code")
+    try:
+        rows = cpq_quick_quote_case.load_cases(None, include_expired=include_expired)
+    except cpq_quick_quote_case.CaseLibraryUnavailable as exc:
+        return {"ok": False, "error": str(exc),
+                "engine_version": cpq_quick_quote_case.ENGINE_VERSION,
+                "industry": cpq_quick_quote_case.INDUSTRY,
+                "quote_modes": _quick_quote_modes(),
+                "steps": _quick_quote_steps(),
+                "cases": [], "case": {}, "case_total": 0, "eligible_total": 0,
+                # 读不到库**不许装成"空库"**：空库是"从来没有可复用的成交经验"，
+                # 处置完全不同（一个去修连接，一个去导入案例）。verdict="unavailable"
+                # 不属于三态（那是"库读到了、库里是什么样"），前端必须照实显示。
+                "readiness": {"verdict": "unavailable", "headline": "案例库读不到",
+                              "detail": str(exc), "case_total": None, "eligible_total": None,
+                              "blocked_by": [], "next_actions": [
+                                  {"action": "transfer_to_precise",
+                                   "label": "转精准报价",
+                                   "hint": "案例库读不到时不耽误出价：改走精准报价"}]},
+                "notes": list(_QUICK_QUOTE_NOTES)}
+    return {
+        "ok": True,
+        "engine_version": cpq_quick_quote_case.ENGINE_VERSION,
+        "industry": cpq_quick_quote_case.INDUSTRY,
+        "quote_modes": _quick_quote_modes(),
+        "steps": _quick_quote_steps(),
+        "cases": rows,
+        "case": cpq_quick_quote_case.find_case(wanted, cases=rows) if wanted else {},
+        "case_total": len(rows),
+        "eligible_total": len([row for row in rows if row.get("eligible")]),
+        # 现状话术只由 `library_readiness()` 给（接口 / 前端 / CLI 同一份）：
+        # "库是空的"与"有 2 条但 0 条可用"必须分得开。用已经取到的 rows，不再读一次库。
+        "readiness": cpq_quick_quote_case.library_readiness(rows),
+        "notes": list(_QUICK_QUOTE_NOTES),
+    }
+
+
+def _quick_quote_case_route(path: str) -> dict:
+    """路径 → {"case_code", "action"}；不匹配回空字典。"""
+    match = QUICK_QUOTE_CASE_ACTION_RE.match(path or "")
+    return match.groupdict() if match else {}
+
+
+def _case_actor_text(user) -> str:
+    """案例维护/复核的操作者名（取不到用户名时退到 user_id）。
+
+    这里用的是本模块既有的 `_qq_text()`：早先写成了不存在的 `_text()` —— 那是个只在这一行
+    出现的名字，真实请求会 NameError（`test_tech_backend_undefined_names_dynamic` 抓到）。
+    """
+    user = user if isinstance(user, dict) else {}
+    return _qq_text(user.get("username")) or _qq_text(user.get("user_id"))
+
+
+def _handle_quick_quote_case_write(case_code: str, action: str, data=None, *,
+                                   user=None) -> dict:
+    """POST /api/quick-quote/cases/{case_code}/fields|review —— 案例维护写路径（Spec 批 12 §2.4）。
+
+    **先校验后写**：``case_edit_patch()`` / ``case_review_patch()`` 判出的 ``blocked`` 非空时，
+    一个字节都不落库。写权限复用 ``cpq_quick_quote_price.WRITE_ROLES``（``case_write_allowed``），
+    路由里不重写角色判断。失败出参 ``{"ok": False, "code", "error"}``；成功出参带
+    ``case`` / ``changed`` / ``blocked`` / ``readiness``。
+    """
+    data = data if isinstance(data, dict) else {}
+    if not cpq_quick_quote_case.case_write_allowed(user):
+        return {"ok": False, "code": "forbidden",
+                "error": "当前账号没有维护标准报价案例的权限"}
+    try:
+        rows = cpq_quick_quote_case.load_cases(None, include_expired=True)
+    except cpq_quick_quote_case.CaseLibraryUnavailable as exc:
+        return {"ok": False, "code": "library_unavailable", "error": str(exc)}
+    row = cpq_quick_quote_case.find_case(case_code, cases=rows)
+    if not row:
+        return {"ok": False, "code": "case_not_found",
+                "error": "案例不存在：%s" % case_code}
+    if action == "review":
+        plan = cpq_quick_quote_case.case_review_patch(
+            row, data.get("status"), reviewer=_case_actor_text(user),
+            reason=data.get("reason") or "")
+    else:
+        plan = cpq_quick_quote_case.case_edit_patch(row, data.get("values"))
+    blocked = list(plan.get("blocked") or [])
+    if blocked:
+        return {"ok": False, "code": blocked[0].get("reason_code") or "invalid_value",
+                "error": blocked[0].get("detail") or "这条案例不允许这么改",
+                "blocked": blocked}
+    merged = dict(row)
+    merged.update(plan.get("patch") or {})
+    try:
+        saved = cpq_quick_quote_case.save_case(merged, user=user)
+    except cpq_quick_quote_case.QuickQuoteCaseError as exc:
+        return {"ok": False, "code": "invalid_value", "error": str(exc)}
+    try:
+        fresh = cpq_quick_quote_case.load_cases(None, include_expired=True)
+        readiness = cpq_quick_quote_case.library_readiness(fresh)
+    except cpq_quick_quote_case.CaseLibraryUnavailable:           # pragma: no cover - 防御
+        readiness = {}
+    return {"ok": True, "case": saved, "changed": list(plan.get("changed") or []),
+            "blocked": [], "readiness": readiness}
+
+
+def _handle_quick_quote_parse(data=None) -> dict:
+    """POST /api/quick-quote/parse —— 销售丢文件 → 解析 → 匹配输入 →（可选）候选检索。
+
+    出参：``{"ok", "parse", "inputs", "missing", "sources", "capability", "match"}``。
+    能力段（provider / provider_version / dwg）必须原样回传：上一次 DWG 事故就是
+    「页面宣称支持、后端实际不支持」，前端要能一眼看到解析器是谁、什么版本、支不支持 DWG。
+
+    本函数只当客户端：不转调技术工艺项目接口、不自己转换图纸（Spec 批 5 §2.5）。
+    """
+    body = data if isinstance(data, dict) else {}
+    name = str(body.get("name") or "").strip()
+    raw_b64 = str(body.get("data") or "").strip()
+    if not name:
+        return {"ok": False, "error": "缺少文件名（name）"}
+    if not raw_b64:
+        return {"ok": False, "error": "缺少文件内容（data，base64）"}
+    from cpq_file_policy import max_bytes
+    if len(raw_b64)>max_bytes()*4//3+8:
+        return {'ok':False,'error':'单文件超过16MiB上限'}
+    try:
+        raw = base64.b64decode(raw_b64, validate=False)
+    except Exception:                                          # noqa: BLE001 - 统一收敛
+        return {"ok": False, "error": "文件数据不是合法 base64"}
+    try:
+        parsed = cpq_quick_quote_file.parse_file(name, raw)
+    except cpq_quick_quote_file.QuickQuoteFileError as exc:
+        return {"ok": False, "error": str(exc), "kind": "unsupported",
+                "advice": getattr(exc, "advice", "")}
+    except cpq_quick_quote_file.ParseServiceUnavailable as exc:
+        return {"ok": False, "error": str(exc), "kind": "service_unavailable",
+                "advice": "统一解析服务不在线：文字 / Excel / PDF 需求不受影响，"
+                          "DWG/DXF 请稍后重试或转人工。"}
+    # 工作区已有销售录入值时，把它交给既有冲突检测；CAD 值与销售值不一致要把双方
+    # 数字写进 warning，而不是上传图纸后静默采用其中一边。
+    fallback = body.get("fallback") if isinstance(body.get("fallback"), dict) else {}
+    fallback = {key: fallback[key] for key in cpq_quick_quote_file.MATCH_INPUT_KEYS
+                if key in fallback}
+    mapped = cpq_quick_quote_file.to_match_inputs(parsed, fallback=fallback)
+    out = {"ok": True, "parse": parsed, "inputs": mapped["inputs"],
+           "missing": mapped["missing"], "sources": mapped["sources"],
+           "warnings": mapped["warnings"], "capability": parsed.get("capability") or {},
+           # 字段中文名的唯一事实源在后端（Spec 批 11 C4）：页面只渲染，不自带第二份标签表。
+           "labels": cpq_quick_quote_match.input_labels(
+               list(mapped["inputs"]) + list(mapped["missing"])),
+           "match": {}}
+    if body.get("match", True):
+        try:
+            cases = cpq_quick_quote_case.load_cases(None)
+            out["match"] = cpq_quick_quote_match.match_cases(
+                mapped["inputs"], cases=cases)
+        except Exception as exc:                               # noqa: BLE001 - 匹配失败不影响解析结果
+            out["match"] = {"error": str(exc) or "候选检索失败", "candidates": []}
+    return out
+
+
+def _quick_quote_modes() -> list:
+    """两条报价路径（模式键 + 中文名）：键取模块常量，页面不自己造字符串。"""
+    return [{"mode": key, "label": cpq_quick_quote_case.MODE_LABELS.get(key, key)}
+            for key in cpq_quick_quote_case.QUOTE_MODES]
+
+
+def _quick_quote_steps() -> list:
+    return [{"key": key, "label": cpq_quick_quote_case.STEP_LABELS.get(key, key)}
+            for key in cpq_quick_quote_case.QUICK_QUOTE_STEPS]
 
 
 def _handle_sql_query(tool_input: dict) -> str:
@@ -1449,6 +2283,76 @@ def _bom_level(r: dict) -> int:
     return int(m.group(0)) if m else 1
 
 
+def packaging_step6_document(session_id: str):
+    """包装报价正文与面板共用已保存引擎结果，不让模型另算金额/税口径。"""
+    import cpq_wf
+    import cpq_packaging_quote
+    source = cpq_wf.step_snapshot(session_id, 2) or {}
+    package = source.get("packaging_package") or {}
+    if package.get("industry") != "packaging":
+        return None
+    snapshot = cpq_wf.step_snapshot(session_id, 5) or {}
+    quote = snapshot.get("packaging_quote")
+    if not isinstance(quote, dict) or not quote:
+        return None
+    basic=(snapshot.get('s5_basic') or {}).get('数据') or {}
+    from cpq_commercial_quote import with_context
+    quote=with_context(quote,package,basic)
+    document = cpq_packaging_quote.document(quote, publish=False)
+    cost = package.get("cost") or {}
+    blocked = bool(quote.get("draft") or quote.get("publish_blocked") or quote.get("gap_count")
+                   or quote.get("gaps") or package.get("gaps") or cost.get("has_gaps"))
+    message = ("演示报价单已生成；核对通过后可完成流程并下载，不得用于正式交易。" if quote.get('demo_only') else
+               "草稿已生成，尚不可正式导出；请补齐成本缺口并重新定价。" if blocked
+               else "报价正文已按已保存定价结果生成；正式导出仍需通过业务门禁。")
+    return {"ui": {"action": "render_document", "section_id": "s6_doc", "step": 6,
+                   "title": document["title"], "markdown": document["markdown"]},
+            "message": message}
+
+
+def _assert_formal_packaging_quote(payload: dict) -> None:
+    """正式导出/导入的服务端门禁；报价页的按钮禁用不能代替这条。"""
+    import cpq_wf
+    body = payload if isinstance(payload, dict) else {}
+    sid = str(body.get("session_id") or body.get("sid") or "").strip()
+    explicit_packaging = body.get("industry") == "packaging" or isinstance(
+        body.get("packaging_quote"), dict)
+    if not sid:
+        raise ValueError("正式报价导出/导入必须提供原报价会话号以核对步骤与成本")
+    source = cpq_wf.step_snapshot(sid, 2) or {}
+    package = source.get("packaging_package") if isinstance(source, dict) else None
+    if not isinstance(package, dict) or package.get("industry") != "packaging":
+        if explicit_packaging:
+            raise ValueError("原报价会话中没有包装成本交接包，不能生成正式报价")
+        return
+    cost = package.get("cost") if isinstance(package.get("cost"), dict) else {}
+    version = cpq_wf.step_snapshot(sid, 5) or {}
+    quote = version.get("packaging_quote") if isinstance(version, dict) else None
+    if (cost.get("has_gaps") or package.get("gaps") or _packaging_cost_evidence_problem(package)
+            or not isinstance(quote, dict)
+            or quote.get("draft") or quote.get("publish_blocked")
+            or quote.get("gap_count")):
+        raise ValueError("包装成本仍有缺口或报价仍为草稿，不能生成/导入正式报价单")
+    from cpq_quote_gate import quote_step_completion_gate
+    verdict=quote_step_completion_gate(6,{'packaging_package':package,'packaging_quote':quote})
+    if not verdict.get('ok'):
+        raise ValueError(verdict.get('message') or '报价与当前成本不一致，请重新计算规则')
+
+
+def _packaging_demo_export_quote(payload: dict):
+    """演示导出单独核对原会话，正式导入仍只调用严格门禁。"""
+    import cpq_wf
+    from cpq_packaging_quote import demo_completion_eligible
+    sid = str(payload.get('session_id') or payload.get('sid') or '').strip()
+    if not sid:return None
+    package = (cpq_wf.step_snapshot(sid, 2) or {}).get('packaging_package')
+    if not isinstance(package, dict) or not demo_completion_eligible(package):return None
+    saved = (cpq_wf.step_snapshot(sid, 5) or {}).get('packaging_quote')
+    gate = quote_step_completion_gate(6, {'packaging_package':package,'packaging_quote':saved})
+    if not gate['ok']:raise ValueError(gate['message'])
+    return dict(saved, demo_only=True)
+
+
 def _import_quote(payload: dict) -> dict:
     """按 ER 关系把工作台各分区写入目标 Postgres：主键雪花生成、外键引用父表主键。逐分区回报成败。
 
@@ -1467,6 +2371,10 @@ def _import_quote(payload: dict) -> dict:
     """
     if not isinstance(payload, dict):
         return {"ok": False, "error": "入参必须是 JSON 对象"}
+    try:
+        _assert_formal_packaging_quote(payload)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc), "code": "formal_quote_blocked"}
     sections = payload.get("sections") or {}
     if not isinstance(sections, dict) or not sections:
         return {"ok": False, "error": "没有可导入的分区数据"}
@@ -1605,7 +2513,7 @@ def _import_quote(payload: dict) -> dict:
 # ---------------------------------------------------------------------------
 
 SYSTEM_PROMPT = """\
-你是「报价单智能体」，亿纬锂能 CPQ（配置报价）系统的报价助手，嵌在「确认需求解析结果」
+你是「报价单智能体」，裕同包装 CPQ（配置报价）系统的报价助手，嵌在「确认需求解析结果」
 工作台页面中：左侧是与用户（AR/客户经理）的聊天，右侧是你用 cpq_ui 工具驱动的工作台
 （步骤条 + 固定表单/表格分区）。你的任务是**严格按下面 6 步顺序**，引导用户一步一步完成报价。
 
@@ -1817,6 +2725,23 @@ SYSTEM_PROMPT = """\
 - 简体中文，专业简洁；金额与数量必须与工作台渲染一致。
 """
 
+# 流程状态字段（READONLY_FIELDS）AI 只读：只让系统工作流改，模型写了也会被服务端丢弃。
+SYSTEM_PROMPT += (
+    "\n\n# 包装行业业务状态优先\n"
+    "包装第3/4步骤复用系统库定价/报价规则公式；不得臆造电池温度、寿命、密封性等包装未提供的数据。"
+    "包装报价数据必须来自已保存的包装成本交接包及系统定价结果，不能自行补毛利率、尺寸或费用。"
+    "报价明细为空，或包装结果含 draft/publish_blocked/has_gaps/成本证据过期时，"
+    "只能称为内部预览或缺口草稿，禁止声称‘全部完成’‘可导出’‘可正式发布’。"
+    "最终以系统步骤门禁和导出门禁为准；草稿继续浏览不等于完成正式审批。\n"
+)
+SYSTEM_PROMPT += (
+    "\n\n# 流程状态字段（AI 只读，不得改写）\n\n"
+    "· 下列字段是**流程状态**，只由系统工作流/后端流程改写，**你只能读、不能写**："
+    + "、".join(READONLY_FIELDS) + "。\n"
+    "· 即使需求文本或历史数据里出现这些字段的值，也不要把它写进 render_form 的 values —— "
+    "写了会被系统丢弃（清单的唯一事实源是服务端常量 READONLY_FIELDS）。\n"
+)
+
 # 把真实库结构 + Schema 说明拼到系统提示词末尾，作为“以 schema 为上下文生成 SQL”的依据。
 if _DB_SCHEMA_TEXT:
     SYSTEM_PROMPT += (
@@ -1971,8 +2896,12 @@ def list_history(limit: int = 200) -> list:
     out = []
     if not os.path.isdir(HISTORY_DIR):
         return out
+    from cpq_project_archive import read_index
+    archived = set(read_index(HISTORY_DIR)['archived_sessions'])
     for name in os.listdir(HISTORY_DIR):
         if not name.endswith(".json"):
+            continue
+        if name[:-5] in archived:
             continue
         data = load_history(name[:-5])
         if not data:
@@ -2057,7 +2986,7 @@ def _stringify(content) -> str:
 def _build_profile() -> AgentProfile:
     prof = AgentProfile()
     prof.name = "cpq-quote"
-    prof.description = "CPQ 报价助手（亿纬锂能 POC 简化流程）"
+    prof.description = "CPQ 报价助手（裕同包装 POC 简化流程）"
     prof.system_prompt_mode = "override"
     prof.system_prompt_override = SYSTEM_PROMPT
     prof.memory_mode = "off"
@@ -2265,7 +3194,7 @@ class Bridge:
         if "match_products" not in names:
             self.conv.tool_schemas.append(MATCH_PRODUCTS_SCHEMA)
 
-    def meta(self) -> dict:
+    def meta(self, industry=None) -> dict:
         return {
             "model": self.conv.model,
             "profile": self.conv.profile.name,
@@ -2273,7 +3202,11 @@ class Bridge:
             "steps": STEPS,
             "session_id": self.session_id,
             "settings": self.current_settings(),
-            "forms": fixed_forms_catalog(),
+            "forms": fixed_forms_catalog(industry),
+            # 行业下拉的唯一来源（cpq_industries.INDUSTRY_KEYS）——前端不许另写行业数组
+            "industries": [{"key": key, "label": cpq_industries.INDUSTRIES[key]["label"]}
+                           for key in cpq_industries.INDUSTRY_KEYS],
+            "default_industry": cpq_industries.DEFAULT_INDUSTRY,
         }
 
     def reset(self):
@@ -2298,6 +3231,23 @@ class Bridge:
                 self.events.append({"type": "user", "text": bubble})
                 if not self.title and bubble.strip() and not bubble.startswith("【"):
                     self.title = bubble.strip().replace("\n", " ")[:24]
+            if (step == 6 or self.step == 6 or re.search(r"【表单确认】\s*第\s*5\s*步", text)) \
+                    and re.search(r"报价|表单确认|生成|输出", text):
+                deterministic = packaging_step6_document(self.session_id)
+                if deterministic:
+                    conv.add_user_message(text)
+                    response = deterministic["message"]
+                    conv.messages.append({"role": "assistant", "content": response})
+                    events = [{"type": "ui", "ui": {"action": "set_step", "step": 6}},
+                              {"type": "ui", "ui": deterministic["ui"]},
+                              {"type": "text", "text": response}]
+                    self.step = 6
+                    for event in events:
+                        self.events.append(event)
+                        emit(event)
+                    self._persist()
+                    emit({"type": "done", "model": "deterministic-packaging-quote", "cost": 0})
+                    return
             if conv.model == NO_MODEL_ID:
                 # 无模型模式：不调用大模型，仅记录（【…】开头的系统消息静默入档；
                 # 用户手打的聊天给一句提示），并采纳前端上报的人工进度。
@@ -2862,6 +3812,26 @@ def _extract_text(name: str, raw: bytes):
 def _build_quote_docx(data: dict):
     """data = {projectName, customer, steps:[{step,name,sections:[{title,kind,data|columns|markdown}]}]}
     返回 docx 的 bytes；缺 python-docx 返回 None。"""
+    import cpq_wf
+    saved = _packaging_demo_export_quote(data)
+    demo_only = saved is not None
+    if not demo_only:
+        _assert_formal_packaging_quote(data)
+        sid=str(data.get('session_id') or data.get('sid') or '')
+        source=cpq_wf.step_snapshot(sid,2) or {}
+        if (source.get('packaging_package') or {}).get('industry')=='packaging':
+            saved=(cpq_wf.step_snapshot(sid,5) or {}).get('packaging_quote')
+    if saved is not None:
+        # 演示也只导出服务端落库值，不能把客户端传入的金额伪装成核验后的报价。
+        from cpq_packaging_quote import document as packaging_document
+        sid=str(data.get('session_id') or data.get('sid') or '')
+        basic=((cpq_wf.step_snapshot(sid,5) or {}).get('s5_basic') or {}).get('数据') or {}
+        from cpq_commercial_quote import with_context
+        package=(cpq_wf.step_snapshot(sid,2) or {}).get('packaging_package') or {}
+        commercial=packaging_document(with_context(saved,package,basic))
+        label='报价单'
+        data = dict(data,projectName=saved.get('product_name') or '包装产品',customer=basic.get('客户') or saved.get('customer') or '',
+            projectCode='',steps=[{'step':6,'name':label,'sections':commercial['sections']}])
     try:
         import docx
     except ImportError:
@@ -2870,15 +3840,15 @@ def _build_quote_docx(data: dict):
     proj = (data.get("projectName") or "报价单").strip()
     doc.add_heading("报价单 · " + proj, level=0)
     meta = []
-    if data.get("customer"):
+    if saved is None and data.get("customer"):
         meta.append("客户：" + str(data["customer"]))
     if data.get("projectCode"):
         meta.append("项目编码：" + str(data["projectCode"]))
-    meta.append("生成时间：" + _now_iso())
-    doc.add_paragraph("　｜　".join(meta))
+    if saved is None:meta.append("生成时间：" + _now_iso())
+    if meta:doc.add_paragraph("　｜　".join(meta))
 
     for st in (data.get("steps") or []):
-        doc.add_heading(f"{st.get('step','')}. {st.get('name','')}", level=1)
+        if saved is None:doc.add_heading(f"{st.get('step','')}. {st.get('name','')}", level=1)
         for sec in (st.get("sections") or []):
             doc.add_heading(str(sec.get("title") or ""), level=2)
             kind = sec.get("kind")
@@ -2917,6 +3887,922 @@ def _build_quote_docx(data: dict):
     return buf.getvalue()
 
 
+# ---------------------------------------------------------------------------
+# 报价会话身份 / 步骤完成门禁 / 报价人员回传结构化载荷
+# （Spec `e2e-quote-session-and-completion-closure.md` §2 / §3 / §4）
+# ---------------------------------------------------------------------------
+#: 业务实例身份链的四个键（Spec §2.2）：任一环退化都必须显式报错，不许猜。
+BUSINESS_IDENTITY_KEYS = ("session_id", "business_case_id", "tech_project_id", "source_task_id")
+
+#: 技术/报价人员回传成本**必须**带的结构化字段（Spec §3）：只写进备注不算落地。
+FINANCE_HANDOFF_FIELDS = ("business_case_id", "quote_session_id", "tech_project_id",
+                          "source_task_id", "industry", "quantity", "unit_cost",
+                          "currency", "cost_status", "gap_count", "cost_fingerprint",
+                          "provisional")
+
+
+from cpq_quote_gate import _gate_num, _packaging_cost_evidence_problem, quote_step_completion_gate
+
+
+def _identity_query(sql: str, args=()):
+    """只读查身份表（参数化；连不上抛出去，由调用方兜底成可读错误）。"""
+    import cpq_auth
+    conn = cpq_auth._connect()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(sql, args)
+            cols = [d.name for d in cur.description] if cur.description else []
+            return [dict(zip(cols, row)) for row in cur.fetchall()]
+    finally:
+        conn.close()
+
+
+def validate_business_identity(session_id: str, *, business_case_id: str = "") -> dict:
+    """把报价会话解析成**唯一**的业务实例身份链（Spec §2.2）。
+
+    链：``session_id → business_case_id → tech_project_id → source_task_id``。
+    出现多个候选、或显式给的 ``business_case_id`` 与卡片对不上时，返回
+    ``ok=False / code=ambiguous_business_case / status=409``——**不猜**（§2.2 / §3）。
+    读不到库时返回 ``identity_unavailable``（503），同样不放行。
+    """
+    sid = str(session_id or "").strip()
+    explicit = str(business_case_id or "").strip()
+    out = {"ok": False, "code": "", "status": 200, "message": "",
+           "session_id": sid, "business_case_id": explicit,
+           "tech_project_id": "", "source_task_id": "", "candidates": []}
+    if not sid:
+        out.update(code="session_id_required", status=400,
+                   message="缺少 session_id：报价会话身份必须显式给出（Spec §2.1）。")
+        return out
+    try:
+        cards = _identity_query(
+            "SELECT card_id, session_id, business_case_id, title, current_step "
+            "FROM cpq_wf_card WHERE session_id = %s", (sid,))
+    except Exception as exc:                                    # noqa: BLE001 - 连不上要把话说清楚
+        out.update(code="identity_unavailable", status=503,
+                   message="读不到卡片身份（%s），无法确认业务实例。" % type(exc).__name__)
+        return out
+    if len(cards) > 1:
+        out.update(code="ambiguous_business_case", status=409,
+                   message="同一个 session_id 对应多张卡片，无法确定业务实例。",
+                   candidates=[str(c.get("business_case_id") or "") for c in cards])
+        return out
+    card = cards[0] if cards else {}
+    card_case = str(card.get("business_case_id") or "").strip()
+    if explicit and card_case and explicit != card_case:
+        out.update(code="ambiguous_business_case", status=409,
+                   message="显式给的 business_case_id 与卡片记录不一致，拒绝按任一猜测继续。",
+                   candidates=[card_case, explicit])
+        return out
+    case_id = explicit or card_case
+    out["business_case_id"] = case_id
+    if card.get("card_id") is not None:
+        try:
+            tasks = _identity_query(
+                "SELECT DISTINCT payload->>'tech_project_id' AS tech_project_id, "
+                "payload->>'source_task_id' AS source_task_id "
+                "FROM cpq_wf_task WHERE card_id = %s", (int(card["card_id"]),))
+        except Exception as exc:                                # noqa: BLE001
+            out.update(code="identity_unavailable", status=503,
+                       message="读不到任务来源（%s），无法确认技术项目。" % type(exc).__name__)
+            return out
+        projects = sorted({str(t.get("tech_project_id") or "").strip()
+                           for t in tasks if str(t.get("tech_project_id") or "").strip()})
+        sources = sorted({str(t.get("source_task_id") or "").strip()
+                          for t in tasks if str(t.get("source_task_id") or "").strip()})
+        if len(projects) > 1:
+            out.update(code="ambiguous_business_case", status=409,
+                       message="这张卡片关联到多个技术项目，业务实例不唯一。", candidates=projects)
+            return out
+        out["tech_project_id"] = projects[0] if projects else ""
+        out["source_task_id"] = sources[0] if sources else ""
+    out.update(ok=True, status=200, message="业务实例身份唯一。")
+    return out
+
+
+def normalize_finance_handoff(payload, *, session_id: str = "") -> dict:
+    """技术/报价人员回传载荷 → 结构化成本记录（Spec §3）。
+
+    字段名固定（`FINANCE_HANDOFF_FIELDS`）：缺什么进 ``missing`` 显式说出来，**不猜数**、
+    也不把成本只写进备注——报价侧据此落产品行（基础成本 + ``provisional`` 暂估标记）。
+    """
+    raw = payload if isinstance(payload, dict) else {}
+    cost = raw.get("tech_result") if isinstance(raw.get("tech_result"), dict) else raw
+    record = {}
+    for name in FINANCE_HANDOFF_FIELDS:
+        record[name] = cost.get(name, raw.get(name))
+    from cpq_cost_contract import cost_fields
+    if cost.get('packaging_package') or isinstance(cost.get('cost'),dict):
+        record.update(cost_fields(cost))
+    if not record.get("quote_session_id") and session_id:
+        record["quote_session_id"] = session_id
+    gaps = _gate_num(record.get("gap_count"))
+    record["gap_count"] = int(gaps) if gaps is not None else 0
+    record["unit_cost"] = _gate_num(record.get("unit_cost"))
+    record["quantity"] = _gate_num(record.get("quantity"))
+    # 有缺口（或成本本身没到）→ 暂估；暂估不得伪装成正式成本（Spec §3）。
+    record["provisional"] = bool(record["gap_count"] > 0 or record["unit_cost"] is None
+                                 or str(record.get("cost_status") or "").strip() in ("provisional", "draft"))
+    record["missing"] = [name for name in ("tech_project_id", "quantity", "unit_cost")
+                         if record.get(name) in (None, "")]
+    record["cost_status"] = str(record.get("cost_status")
+                                or ("provisional" if record["provisional"] else "formal"))
+    return record
+
+
+def _gate_package_from_stored_handoff(payload: dict, session_id) -> dict:
+    """门禁判成本版本时，包只认落库的第 2 步交接包（Spec
+    `packaging-quote-gate-cost-fingerprint-authority.md` §2 C1/C3）。
+
+    浏览器回传的那份包在 `JSON.parse→JSON.stringify` 里走过一趟：`0.0` 会变成 `0`
+    （Python 的 `json.dumps` 写 `0.0`），同一份成本因此算出第二个指纹，预检就会把
+    正常报价误判成「成本版本已变化」——而写闸 `cpq_wf.complete_step` 用的是落库包、
+    不会报这条。这里把两处口径并成一处：**指纹只由落库包算**，负载里那份只在
+    读不到落库包时兜底。只读，不写任何表。
+    """
+    sid = str(session_id or "").strip()
+    if not sid or not isinstance(payload.get("packaging_package"), dict):
+        return payload
+    try:
+        import cpq_wf
+        source = cpq_wf.step_snapshot(sid, 2) or {}
+    except Exception:
+        # 读不到（连不上库 / 会话不存在 / 老卡没有第 2 步）→ 按调用方给的包判，不新增阻断。
+        return payload
+    stored = source.get("packaging_package") if isinstance(source, dict) else None
+    if not isinstance(stored, dict) or stored.get("industry") != "packaging":
+        return payload
+    merged = dict(payload)
+    merged["packaging_package"] = stored
+    return merged
+
+
+def _handle_quote_step_gate(data: dict) -> dict:
+    """POST /api/quote/step-gate —— 第 3–6 步的完成门禁（只读：不写任何表）。"""
+    body = data if isinstance(data, dict) else {}
+    payload = body.get("data") if isinstance(body.get("data"), dict) else {}
+    return quote_step_completion_gate(
+        body.get("step_no"), _gate_package_from_stored_handoff(payload, body.get("session_id")),
+        quote_fingerprint=str(body.get("quote_fingerprint") or ""),
+        detail_fingerprint=str(body.get("detail_fingerprint") or ""),
+        business_case_id=str(body.get("business_case_id") or ""))
+
+
+def _handle_quote_identity(params) -> dict:
+    """GET /api/quote/identity —— 业务实例身份链（只读）。"""
+    query = params if isinstance(params, dict) else {}
+
+    def arg(name):
+        got = query.get(name)
+        if isinstance(got, (list, tuple)):
+            got = got[0] if got else ""
+        return str(got or "").strip()
+
+    return validate_business_identity(arg("session_id"), business_case_id=arg("business_case_id"))
+
+
+def _handle_quote_cost_handoff(data: dict) -> dict:
+    """POST /api/quote/cost-handoff —— 把报价人员回传归一成结构化成本记录（只读，不落库）。"""
+    body = data if isinstance(data, dict) else {}
+    return {"ok": True, "cost": normalize_finance_handoff(
+        body.get("payload") or body.get("task") or body,
+        session_id=str(body.get("session_id") or ""))}
+
+
+# ---------------------------------------------------------------------------
+# 快速报价工作区 HTTP 闭环（Spec `e2e-quick-quote-executable-path.md` §2–§5）
+# ---------------------------------------------------------------------------
+#: 快速报价业务实例：`POST` 建实例，其余命令都挂在它下面（session_id 就是业务实例号）。
+QUICK_QUOTE_SESSIONS_PATH = "/api/quick-quote/sessions"
+QUICK_QUOTE_SESSION_RE = re.compile(
+    r"^/api/quick-quote/sessions/(?P<session_id>[^/]+)/"
+    r"(?P<command>match|baseline|workspace|price|confirm|transfer-to-precise)$")
+
+# ---------------------------------------------------------------------------
+# 快速报价实例 / 幂等记录的**持久化仓储**（Spec `quick-quote-full-flow-state-and-recovery.md` §5/§6）
+# ---------------------------------------------------------------------------
+# 以前这两样都是进程内字典：服务一重启，行业、模式、需求输入、基准、工作区、差异与幂等记录
+# **全部消失**，只剩已落卡的报价段能读回。这里换成一个"整份映射 = 一份文档"的持久化仓储，
+# 落在 `meta_backend` 的项目文档里（与技术工艺侧同一套 doc 存取），进程重启后原样读回。
+QUICK_QUOTE_STORE_PROJECT = "cpq"
+QUICK_QUOTE_SESSIONS_KEY = "quick_quote_sessions"
+QUICK_QUOTE_IDEMPOTENCY_KEY = "quick_quote_idempotency"
+
+
+class _JsonDocRepository(MutableMapping):
+    """「整个映射一份文档」的持久化仓储（读时懒加载 + 写时整份落盘）。
+
+    用法与 dict 一致（`[]` / `in` / `get` / `clear` / `setdefault` / `items` …），业务代码不必知道
+    底下是文档还是内存。落盘失败不许把业务命令打挂：内存里的状态照旧可用，错误记在
+    `last_error` 上供诊断（读接口的 `read_error` 会把它带出来）。
+    """
+
+    def __init__(self, key: str, label: str):
+        self._key = key
+        self._label = label
+        self._lock = threading.RLock()
+        self._cache: Optional[dict] = None
+        self.last_error = ""
+
+    # -- 内部：读 / 写整份文档 -------------------------------------------------
+    def _load(self) -> dict:
+        if self._cache is None:
+            rows = None
+            try:
+                from tech_app.backend.storage import meta_backend
+                doc = meta_backend.get_backend().get_doc(QUICK_QUOTE_STORE_PROJECT, self._key)
+                if isinstance(doc, dict):
+                    rows = doc.get("rows")
+            except Exception as exc:                          # noqa: BLE001 - 读不到当空仓储
+                self.last_error = "%s 读回失败：%s" % (self._label, exc)
+                rows = None
+            self._cache = dict(rows) if isinstance(rows, dict) else {}
+        return self._cache
+
+    def _flush(self) -> None:
+        try:
+            from tech_app.backend.storage import meta_backend
+            meta_backend.get_backend().put_doc(
+                QUICK_QUOTE_STORE_PROJECT, self._key,
+                {"rows": _json_safe_value(dict(self._cache or {}))})
+            self.last_error = ""
+        except Exception as exc:                              # noqa: BLE001 - 落盘失败不许打挂命令
+            self.last_error = "%s 落盘失败：%s" % (self._label, exc)
+
+    # -- MutableMapping --------------------------------------------------------
+    def __getitem__(self, key):
+        with self._lock:
+            return self._load()[key]
+
+    def __setitem__(self, key, value):
+        with self._lock:
+            rows = self._load()
+            rows[key] = value
+            self._flush()
+
+    def __delitem__(self, key):
+        with self._lock:
+            rows = self._load()
+            del rows[key]
+            self._flush()
+
+    def __iter__(self):
+        with self._lock:
+            return iter(list(self._load().keys()))
+
+    def __len__(self):
+        with self._lock:
+            return len(self._load())
+
+    def __contains__(self, key):
+        with self._lock:
+            return key in self._load()
+
+    def clear(self) -> None:
+        with self._lock:
+            self._load().clear()
+            self._flush()
+
+    def keys(self):
+        with self._lock:
+            return list(self._load().keys())
+
+    def values(self):
+        with self._lock:
+            return list(self._load().values())
+
+    def items(self):
+        with self._lock:
+            return list(self._load().items())
+
+    def get(self, key, default=None):
+        with self._lock:
+            return self._load().get(key, default)
+
+    def pop(self, key, *default):
+        with self._lock:
+            rows = self._load()
+            value = rows.pop(key, *default)
+            self._flush()
+            return value
+
+    def setdefault(self, key, default=None):
+        with self._lock:
+            rows = self._load()
+            if key in rows:
+                return rows[key]
+            rows[key] = default
+            self._flush()
+            return rows[key]
+
+
+#: 各业务实例的在建状态（行业 / 模式 / 输入 / 基准 / 工作区 / 差异 / 报价 / 版本 / 工作流状态）。
+#: **持久化**：服务重启后 GET 返回与重启前一致的业务状态（Spec §6）。
+quick_quote_session_repository = _JsonDocRepository(QUICK_QUOTE_SESSIONS_KEY, "快速报价实例")
+QUICK_QUOTE_SESSIONS = quick_quote_session_repository
+
+#: 幂等记录（Spec §5）：至少绑定 `(actor, session, command, request_fingerprint)`，与业务实例一起
+#: 持久化 —— 重启后重复确认**不许**再落一个版本。
+quick_quote_idempotency_repository = _JsonDocRepository(QUICK_QUOTE_IDEMPOTENCY_KEY, "快速报价幂等记录")
+quick_quote_idempotency = quick_quote_idempotency_repository
+
+
+# ---------------------------------------------------------------------------
+# 服务端工作流状态机（Spec §3）：响应里的 `workflow_state` 是页面按钮的**唯一**依据。
+# ---------------------------------------------------------------------------
+QUICK_QUOTE_WORKFLOW_STATES = ("created", "matched", "based", "edited", "priced",
+                               "confirmed", "transferred")
+
+#: 状态 → 页面允许的主要动作（前端只消费，不自己推断）。
+QUICK_QUOTE_ALLOWED_ACTIONS = {
+    "created": ("match", "transfer-to-precise"),
+    "matched": ("match", "baseline", "transfer-to-precise"),
+    "based": ("workspace", "price", "transfer-to-precise"),
+    "edited": ("workspace", "price", "transfer-to-precise"),
+    "priced": ("workspace", "price", "confirm", "transfer-to-precise"),
+    "confirmed": ("workspace", "price", "confirm", "transfer-to-precise"),
+    "transferred": ("transfer-to-precise",),
+}
+
+#: 命令 → 允许的当前状态（**服务端仍必须校验顺序**：绕过 UI 的乱序命令返回 409）。
+QUICK_QUOTE_REQUIRED_STATE = {
+    "match": ("created", "matched", "based", "edited", "priced", "confirmed"),
+    "baseline": ("matched", "based", "edited", "priced", "confirmed"),
+    "workspace": ("based", "edited", "priced", "confirmed"),
+    "price": ("based", "edited", "priced", "confirmed"),
+    "confirm": ("priced",),
+    "transfer-to-precise": ("created", "matched", "based", "edited", "priced", "confirmed"),
+}
+
+
+def _qq_workflow_state(state) -> str:
+    """实例的当前工作流状态（Spec §3）：显式字段优先，缺了才按既有字段推断。
+
+    推断是给"本批之前落进仓储、没有 `workflow_state` 字段"的实例用的，不另立一份真相。
+    """
+    payload = state if isinstance(state, dict) else {}
+    explicit = _qq_text(payload.get("workflow_state"))
+    if explicit in QUICK_QUOTE_WORKFLOW_STATES:
+        return explicit
+    if payload.get("transfer") or payload.get("handoff"):
+        return "transferred"
+    if int(payload.get("versions") or 0) > 0 and payload.get("quote"):
+        return "confirmed"
+    if payload.get("quote"):
+        return "priced"
+    if payload.get("diff"):
+        return "edited"
+    if payload.get("baseline"):
+        return "based"
+    if payload.get("match"):
+        return "matched"
+    return "created"
+
+
+def _qq_allowed_actions(state) -> list:
+    return list(QUICK_QUOTE_ALLOWED_ACTIONS.get(_qq_workflow_state(state), ()))
+
+
+def _qq_state_envelope(state) -> dict:
+    """每个响应都要带的"服务端状态 + 允许的动作 + 修订号"（Spec §3/§4.4）。"""
+    payload = state if isinstance(state, dict) else {}
+    return {"workflow_state": _qq_workflow_state(payload),
+            "allowed_actions": _qq_allowed_actions(payload),
+            "revision": int(payload.get("revision") or 0)}
+
+
+def _json_safe_value(value):
+    """把 PG 取回来的值转成 JSON-safe（Spec §2）：datetime/date/Decimal/UUID → ISO / 字符串。"""
+    if value is None or isinstance(value, (str, bool, int)):
+        return value
+    if isinstance(value, float):
+        return value
+    if isinstance(value, (datetime.datetime, datetime.date, datetime.time)):
+        return value.isoformat()
+    if isinstance(value, datetime.timedelta):
+        return value.total_seconds()
+    if isinstance(value, (list, tuple, set)):
+        return [_json_safe_value(item) for item in value]
+    if isinstance(value, dict):
+        return {str(key): _json_safe_value(item) for key, item in value.items()}
+    text = getattr(value, "isoformat", None)          # Decimal / UUID / psycopg 的时间类型
+    if callable(text):
+        try:
+            return str(text())
+        except Exception:                              # noqa: BLE001 - 兜底成字符串
+            pass
+    return str(value)
+
+
+def _json_safe_response(obj):
+    """响应体的统一编码入口（`_send_json` 必走这里）：不让 datetime/Decimal 直接把连接打断。"""
+    return _json_safe_value(obj)
+
+
+def _qq_text(value) -> str:
+    return "" if value is None else str(value).strip()
+
+
+#: 快速报价只服务包装（Spec quick-quote-entry-routing-and-packaging-isolation.md §7）：
+#: 行业与报价模式都是**服务端**必须自己把住的，不靠按钮隐藏。
+QUICK_QUOTE_INDUSTRY = cpq_quick_quote_match.INDUSTRY
+QUICK_QUOTE_MODES = ("precise", "quick")
+
+
+def quick_quote_industry_guard(industry, quote_mode="quick"):
+    """快速报价 session 的行业 / 模式前置校验；返回 `(industry_key, mode, error_payload)`。
+
+    通过时 `error_payload is None`。显式给了非包装行业一律拒绝（不许"锂电需求被包装案例库
+    接住"）；完全没带行业时按包装处理（快速报价本来就是包装专线，面板也总会带行业）。
+    """
+    raw = _qq_text(industry)
+    key = _industry_of(None, raw) if raw else QUICK_QUOTE_INDUSTRY
+    mode = _qq_text(quote_mode) or "quick"
+    if key != QUICK_QUOTE_INDUSTRY:
+        return key, mode, _qq_error(
+            "quick_quote_industry_mismatch",
+            "快速报价只服务「包装」行业；这次请求的行业是「%s」："
+            "请先把行业切到「包装」，或改走精准报价。" % (key or "未指定"), 409)
+    if mode not in QUICK_QUOTE_MODES:
+        return key, mode, _qq_error(
+            "quick_quote_mode_invalid",
+            "报价模式只能是 precise / quick，收到「%s」。" % mode, 400)
+    return key, mode, None
+
+
+def _qq_new_state() -> dict:
+    """一份新的实例状态（Spec §6）：本批新增的字段都在这里，落库就是这一份。"""
+    return {"inputs": {}, "match": {}, "baseline": {}, "workspace": {}, "diff": [],
+            "quote": {}, "versions": 0, "quote_mode": "", "industry": "",
+            "owner_user_id": "", "participants": [], "workflow_state": "created",
+            "revision": 0, "version_no": 0, "transfer": {}, "card": {},
+            "created_at": _now_iso(), "updated_at": _now_iso()}
+
+
+def _qq_state(session_id: str, *, create: bool = False) -> Optional[dict]:
+    """读实例状态；**不存在时默认不创建**（Spec §6：不许 `setdefault` 造幽灵实例）。
+
+    只有建实例那一条路传 `create=True`。读/写一个不存在的 session 一律 404 `session_not_found`。
+    """
+    sid = _qq_text(session_id)
+    if sid in QUICK_QUOTE_SESSIONS:
+        state = QUICK_QUOTE_SESSIONS.get(sid)
+        return state if isinstance(state, dict) else None
+    if not create:
+        return None
+    state = _qq_new_state()
+    QUICK_QUOTE_SESSIONS[sid] = state
+    return state
+
+
+def _qq_existing(session_id: str) -> Optional[dict]:
+    return _qq_state(session_id)
+
+
+def _qq_session_not_found(session_id: str) -> dict:
+    return _qq_error("session_not_found",
+                     "快速报价实例不存在（或已被清理）：%s" % _qq_text(session_id), 404)
+
+
+def _qq_touch(state: dict, *, session_id: str = "", **changes) -> dict:
+    """写一次状态并落盘；禁止只改仓储返回的嵌套 dict 而不触发 flush。"""
+    if isinstance(state, dict):
+        state.update(changes)
+        state["updated_at"] = _now_iso()
+        if _qq_text(session_id):
+            QUICK_QUOTE_SESSIONS[_qq_text(session_id)] = state
+    return state
+
+
+def _qq_actor_id(user) -> str:
+    payload = user if isinstance(user, dict) else {}
+    return _qq_text(payload.get("user_id") or payload.get("username")
+                    or payload.get("id") or payload.get("sub"))
+
+
+def _qq_actor_roles(user) -> list:
+    payload = user if isinstance(user, dict) else {}
+    raw = payload.get("roles") if isinstance(payload.get("roles"), (list, tuple, set)) else []
+    single = payload.get("role") or payload.get("cpq_role_code") or ""
+    return [str(item) for item in list(raw) + ([single] if single else [])]
+
+
+def require_quick_quote_access(session_id: str, user=None, *, write: bool = False) -> dict:
+    """逐实例读写 ACL（Spec §7）。放行返回 `{}`，否则返回可直接下发的错误载荷。
+
+    - 实例不存在 / 连读权都没有 → **404**（不泄露存在性）；
+    - 有读权但没有写权 → **403**；
+    - 本批之前建的实例没有 owner：**不因此把合法业务角色整体挡死**（照旧放行）。
+    """
+    state = _qq_existing(session_id)
+    if state is None:
+        return _qq_session_not_found(session_id)
+    owner = _qq_text(state.get("owner_user_id"))
+    participants = [str(item) for item in (state.get("participants") or [])]
+    actor = _qq_actor_id(user)
+    roles = _qq_actor_roles(user)
+    is_admin = any(role in ("admin", "administrator", "system_admin") for role in roles)
+    if not owner and not participants:
+        return {}                                   # 历史实例：没有归属信息，照旧放行
+    if is_admin or (actor and actor == owner):
+        return {}
+    if actor and actor in participants:
+        if write:
+            return _qq_error("quick_quote_read_only",
+                             "你对这个快速报价实例只有读权限：请让创建者（或管理员）来改。", 403)
+        return {}
+    if write:
+        # 无读权 → 404（不泄露存在性），与读路径同一口径。
+        return _qq_session_not_found(session_id)
+    return _qq_session_not_found(session_id)
+
+
+def _qq_fingerprint(body, command: str) -> str:
+    """请求指纹（Spec §5）：同一个幂等键用在**不同请求**上必须能被认出来，不许回放错误响应。"""
+    try:
+        raw = json.dumps(_json_safe_value(body if body is not None else {}),
+                         ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    except Exception:                                          # noqa: BLE001 - 兜底成字符串
+        raw = str(body)
+    return hashlib.sha256(("%s|%s" % (command, raw)).encode("utf-8")).hexdigest()
+
+
+def _qq_idempotent(session_id: str, key: str, produce, *,
+                   actor: str = "", command: str = "", fingerprint: str = ""):
+    """写命令的幂等壳（Spec §5）：幂等键至少绑定 `(actor, session, command, 请求指纹)`。
+
+    - 同键同指纹 → 复用上一次的响应体（`idempotent_replay=True`）；
+    - 同键**不同**请求 → `409 idempotency_conflict`，绝不回放错误响应；
+    - 没有键 → 不记（既有行为：可选幂等）。
+    """
+    key = _qq_text(key)
+    if not key:
+        return produce()
+    token = "|".join([_qq_text(session_id), _qq_text(actor), _qq_text(command), key])
+    record = quick_quote_idempotency.get(token)
+    if isinstance(record, dict):
+        if _qq_text(record.get("fingerprint")) == _qq_text(fingerprint):
+            cached = dict(record.get("payload") or {})
+            cached["idempotent_replay"] = True
+            return cached
+        return _qq_error("idempotency_conflict",
+                         "同一个幂等键被用在了另一个请求上：请换一个 operation id 再试。", 409)
+    result = produce()
+    if isinstance(result, dict) and result.get("ok"):
+        quick_quote_idempotency[token] = {"fingerprint": _qq_text(fingerprint),
+                                          "payload": _json_safe_value(result),
+                                          "at": _now_iso()}
+    return result
+
+
+def _qq_error(code: str, message: str, status: int = 400, **extra) -> dict:
+    payload = {"ok": False, "code": code, "error": message, "status": status}
+    payload.update(extra)
+    return payload
+
+
+def _handle_quick_quote_session_create(body, *, user=None, idempotency_key: str = "") -> dict:
+    """`POST /api/quick-quote/sessions` —— 建快速报价业务实例（Spec §3 第 1 条）。
+
+    行业与报价模式都落进实例状态（Spec §2「模式必须随业务实例保存」）：刷新、
+    首页卡片、历史卡片再次进入时，按 `quote_mode` 恢复对应工作区，不靠 DOM class
+    或页面闭包记忆。非包装行业直接拒绝（Spec §7）。
+    """
+    body = body if isinstance(body, dict) else {}
+    industry, quote_mode, denied = quick_quote_industry_guard(
+        body.get("industry"), body.get("quote_mode"))
+    if denied:
+        return denied
+    requested_id = _qq_text(body.get("session_id"))
+    actor_id = _qq_actor_id(user)
+    fingerprint = _qq_fingerprint({key: value for key, value in body.items()
+                                   if key != "idempotency_key"}, "session-create")
+
+    def produce():
+        session_id = requested_id or pool_new().session_id
+        try:
+            import cpq_wf
+            card = cpq_wf.sync_card(session_id, user or {}, title=_qq_text(body.get("title")),
+                                    customer=_qq_text(body.get("customer")),
+                                    project_name=_qq_text(body.get("project_name")),
+                                    industry=industry)
+        except Exception as exc:                                # noqa: BLE001 - 建卡失败要说清
+            return _qq_error("session_create_failed", "建快速报价业务实例失败：%s" % exc, 503,
+                             quick_quote_session_id=session_id)
+        # 状态**持久化**（Spec §6）：行业 / 模式 / 输入 / 基准 / 工作区 / 差异 / 报价 / 版本
+        # 全部随实例走；重启后 GET 返回与重启前一致的业务状态。
+        state = _qq_state(session_id, create=True) or _qq_new_state()
+        participants = state.get("participants")
+        if not isinstance(participants, list):
+            participants = []
+        extra = body.get("participants") if isinstance(body.get("participants"), list) else []
+        for item in extra:
+            who = _qq_text(item)
+            if who and who != actor_id and who not in participants:
+                participants.append(who)
+        _qq_touch(state, session_id=session_id,
+                  owner_user_id=state.get("owner_user_id") or actor_id,
+                  participants=participants, card=card, quote_mode=quote_mode,
+                  industry=industry, workflow_state=state.get("workflow_state") or "created")
+        return {"ok": True, "quick_quote_session_id": session_id, "session_id": session_id,
+                "card": card, "engine_version": cpq_quick_quote_case.ENGINE_VERSION,
+                "industry": industry, "quote_mode": quote_mode,
+                "owner_user_id": state.get("owner_user_id") or "",
+                "participants": list(participants),
+                "steps": _quick_quote_steps(), "quote_modes": _quick_quote_modes(),
+                **_qq_state_envelope(state)}
+
+    # 建实例也必须幂等（Spec §5）：同一用户、同一次 operation 的重复创建返回同一 session/card。
+    return _qq_idempotent(requested_id or "session-create", idempotency_key, produce,
+                          actor=actor_id, command="session-create", fingerprint=fingerprint)
+
+
+def _handle_quick_quote_session_match(session_id: str, body) -> dict:
+    """`POST …/{id}/match` —— 候选案例 + 逐字段证据（Spec §3 第 2 条，只读）。"""
+    body = body if isinstance(body, dict) else {}
+    inputs = body.get("inputs") if isinstance(body.get("inputs"), dict) else {}
+    state = _qq_existing(session_id)
+    try:
+        result = cpq_quick_quote_match.match_cases(inputs, top_n=body.get("top_n"))
+    except Exception as exc:                                    # noqa: BLE001
+        return _qq_error("match_unavailable", "案例检索不可用：%s" % exc, 503)
+    # 重新匹配不**倒退**已经过去的阶段（选过基准/算过价就不许被打回 matched）。
+    state["inputs"] = dict(inputs)
+    state["match"] = result
+    stage = _qq_workflow_state(state)
+    _qq_touch(state, session_id=session_id,
+              workflow_state="matched" if stage in ("created", "matched") else stage)
+    return {"ok": True, "quick_quote_session_id": _qq_text(session_id), "match": result}
+
+
+def _handle_quick_quote_session_baseline(session_id: str, body, *, user=None) -> dict:
+    """`POST …/{id}/baseline` —— 人工选定基准案例（Spec §3 第 3 条）。"""
+    body = body if isinstance(body, dict) else {}
+    state = _qq_existing(session_id)
+    inputs = body.get("inputs") if isinstance(body.get("inputs"), dict) else state.get("inputs") or {}
+    try:
+        baseline = cpq_quick_quote_match.build_baseline(inputs, body.get("case_code"), user=user)
+    except Exception as exc:                                    # noqa: BLE001
+        code = getattr(exc, "code", "") or "baseline_rejected"
+        return _qq_error(code, str(exc) or "无法选定基准案例", 409)
+    workspace = cpq_quick_quote_workspace.new_workspace(baseline, user=user)
+    state.update({"inputs": dict(inputs), "baseline": baseline, "workspace": workspace,
+                  "quote": {}, "diff": [], "revision": int(state.get("revision") or 0) + 1})
+    _qq_touch(state, session_id=session_id, workflow_state="based")
+    return {"ok": True, "quick_quote_session_id": _qq_text(session_id),
+            "baseline": baseline, "workspace": workspace}
+
+
+def _handle_quick_quote_session_workspace(session_id: str, body, *, user=None) -> dict:
+    """`PUT …/{id}/workspace` —— 只改白名单字段，保存 diff 与版本（Spec §3 第 4 条）。"""
+    body = body if isinstance(body, dict) else {}
+    state = _qq_existing(session_id)
+    baseline = state.get("baseline") or {}
+    if not baseline:
+        return _qq_error("baseline_required", "还没有选定基准案例：先选一个基准再改参数。", 409)
+    workspace = body.get("workspace") if isinstance(body.get("workspace"), dict) else state.get("workspace") or {}
+    # workspace.apply_edits() 的契约是 {field: value} 映射；以前这里只收 list，导致 UI
+    # 即使提交了盒型/数量也会在调用 `.items()` 时失败或被清成空修改。
+    edits = body.get("edits") if isinstance(body.get("edits"), dict) else {}
+    try:
+        workspace = cpq_quick_quote_workspace.apply_edits(
+            workspace, edits, source=_qq_text(body.get("source")) or "workspace", user=user)
+    except Exception as exc:                                    # noqa: BLE001
+        return _qq_error(getattr(exc, "code", "") or "edit_rejected",
+                         str(exc) or "字段改动被拒绝", 409)
+    state["workspace"] = workspace
+    # 差异行**在顶层**（Spec §4.3）：前端保存并渲染的就是这一份，不再去 workspace.rows 里找。
+    diff = cpq_quick_quote_workspace.diff_table(workspace)
+    state["diff"] = diff
+    _qq_touch(state, session_id=session_id, workflow_state="edited",
+              revision=int(state.get("revision") or 0) + 1)
+    return {"ok": True, "quick_quote_session_id": _qq_text(session_id), "workspace": workspace,
+            "diff": diff,
+            "diff_total": cpq_quick_quote_workspace.diff_total(workspace)}
+
+
+def _handle_quick_quote_session_price(session_id: str, body, *, user=None) -> dict:
+    """`POST …/{id}/price` —— 确定性重算价格，回公式/来源/缺口（Spec §3 第 5 条）。"""
+    body = body if isinstance(body, dict) else {}
+    state = _qq_existing(session_id)
+    baseline = state.get("baseline") or {}
+    workspace = state.get("workspace") or {}
+    if not baseline or not workspace:
+        return _qq_error("baseline_required", "还没有基准案例或工作区：先选基准再改参数。", 409)
+    try:
+        quote = cpq_quick_quote_price.price(baseline, workspace)
+    except Exception as exc:                                    # noqa: BLE001
+        code = getattr(exc, "code", "") or "price_blocked"
+        status = int(getattr(exc, "status_code", 0) or 409)
+        gate = getattr(exc, "result", None)
+        payload = _qq_error(code, getattr(exc, "message", "") or str(exc) or "快速报价被门禁拦下",
+                            status, action="transfer_to_precise",
+                            advice="无可用案例 / 关键字段冲突时改走精准报价：证据不足不做假结果。")
+        if isinstance(gate, dict):
+            payload["gate"] = gate
+        return payload
+    state["quote"] = quote
+    diff = state.get("diff") or cpq_quick_quote_workspace.diff_table(workspace)
+    state["diff"] = diff
+    _qq_touch(state, session_id=session_id, workflow_state="priced")
+    return {"ok": True, "quick_quote_session_id": _qq_text(session_id), "quote": quote,
+            "diff": diff,
+            "diff_total": cpq_quick_quote_workspace.diff_total(workspace),
+            # 只有 `priced` 且门禁没有阻断时才允许确认（Spec §4.4）——前端照这个开关。
+            "can_confirm": not bool(quote.get("gaps"))}
+
+
+def _handle_quick_quote_session_confirm(session_id: str, body, *, user=None) -> dict:
+    """`POST …/{id}/confirm` —— 生成可见报价卡（Spec §3 第 6 条）：
+    落卡片第 2 步快照的 `quick_quote_price` 段，返回可再次打开的身份。"""
+    body = body if isinstance(body, dict) else {}
+    state = _qq_existing(session_id)
+    quote = body.get("quote") if isinstance(body.get("quote"), dict) else state.get("quote") or {}
+    if not quote:
+        return _qq_error("quote_required", "还没有可确认的快速报价：先算价。", 409)
+    try:
+        saved = cpq_quick_quote_price.save(
+            quote, user=user, session_id=_qq_text(session_id),
+            # state.quote 在 price 命令后只是“未保存试算”，不能当成上一版本；只有已经
+            # 成功落过版本时才传 previous，否则首次确认会从 version_no=2 起跳。
+            previous=(state.get("quote") if int(state.get("versions") or 0) > 0 else None),
+            formal=bool(body.get("formal")))
+    except Exception as exc:                                    # noqa: BLE001
+        return _qq_error(getattr(exc, "code", "") or "confirm_failed",
+                         str(exc) or "快速报价确认失败", 409)
+    # price.save() 返回的 segment 是段名字符串（"quick_quote_price"），真实报价对象在
+    # snapshot[segment]。把段名 dict(...) 会直接 ValueError 并断开 HTTP 连接。
+    snapshot = saved.get("snapshot") if isinstance(saved.get("snapshot"), dict) else {}
+    segment_key = _qq_text(saved.get("segment"))
+    stored_quote = snapshot.get(segment_key) if isinstance(snapshot.get(segment_key), dict) else quote
+    state["quote"] = dict(stored_quote or {})
+    state["versions"] = int(saved.get("version_no") or 1)
+    state["version_no"] = int(saved.get("version_no") or 1)
+    _qq_touch(state, session_id=session_id, workflow_state="confirmed")
+    # 确认后首页**同一张业务卡**要立刻能看到版本、价格、状态与快速报价标识（Spec §4.4/§6）：
+    # 卡片摘要随确认响应一起回，前端据此 upsert 同一张卡，不新增第二张项目卡。
+    card = _qq_card_summary(session_id, state)
+    state["card"] = card
+    QUICK_QUOTE_SESSIONS[_qq_text(session_id)] = state
+    return {"ok": True, "quick_quote_session_id": _qq_text(session_id),
+            "quick_quote_id": saved.get("quick_quote_id"),
+            "version_no": saved.get("version_no"),
+            "segment": state["quote"], "formal": bool(state["quote"].get("formal")),
+            "workflow_state": "confirmed", "card": card,
+            "can_confirm": True,
+            "revision": int(state.get("revision") or 0)}
+
+
+def _qq_card_summary(session_id: str, state) -> dict:
+    """首页那一张业务卡的摘要（Spec §4.4/§6）：版本 / 价格 / 状态 / 快速报价标识 / 更新时间。
+
+    只搬事实：`version_no`、`unit_price` / `total_price` 取已落版本的报价段，不在前端算钱。
+    """
+    payload = state if isinstance(state, dict) else {}
+    quote = payload.get("quote") if isinstance(payload.get("quote"), dict) else {}
+    card = payload.get("card") if isinstance(payload.get("card"), dict) else {}
+    return dict(card, quick_quote=True, quick_quote_session_id=_qq_text(session_id),
+                quote_mode=_qq_text(payload.get("quote_mode")) or "quick",
+                industry=_qq_text(payload.get("industry")),
+                workflow_state=_qq_workflow_state(payload),
+                version_no=int(payload.get("version_no") or payload.get("versions") or 0),
+                unit_price=quote.get("unit_price"), total_price=quote.get("total_price"),
+                currency=quote.get("currency") or card.get("currency"),
+                formal=bool(quote.get("formal")),
+                updated_at=_qq_text(payload.get("updated_at")))
+
+
+def _handle_quick_quote_session_transfer(session_id: str, body, *, user=None) -> dict:
+    """`POST …/{id}/transfer-to-precise` —— 证据不足时无损转精准报价（Spec §3 第 7 条）。"""
+    body = body if isinstance(body, dict) else {}
+    state = _qq_existing(session_id)
+    quote = body.get("quote") if isinstance(body.get("quote"), dict) else state.get("quote") or {}
+    if not quote:
+        return _qq_error("quote_required", "还没有可转出的快速报价：先算价再转。", 409)
+    try:
+        import cpq_quote_files
+        import cpq_wf                       # 本函数内取业务实例，缺这一行 → NameError 被吞成 409
+        quote = dict(quote)
+        quote['attachment_refs'] = cpq_quote_files.list_session(session_id, user)
+        quote['business_case_id'] = (cpq_wf.get_card(session_id) or {}).get('business_case_id') or ''
+        result = cpq_quick_quote_price.transfer_to_precise(quote, user=user,
+                                                           session_id=_qq_text(session_id))
+    except Exception as exc:                                    # noqa: BLE001
+        return _qq_error(getattr(exc, "code", "") or "transfer_failed",
+                         str(exc) or "转精准报价失败", 409)
+    state["transfer"] = result if isinstance(result, dict) else {"result": result}
+    _qq_touch(state, session_id=session_id, workflow_state="transferred")
+    return {"ok": True, "quick_quote_session_id": _qq_text(session_id), "handoff": result}
+
+
+def _handle_quick_quote_read(session_id: str, user=None) -> dict:
+    """`GET /api/quick-quote/sessions/{id}` —— 打开/刷新后恢复（Spec §4：刷新后价格与版本一致）。
+
+    读路径**不许假装正常**（Spec `quick-quote-home-wiring-and-read-diagnostics.md` §C5）：
+    `find_quote` 抛异常时（含"处理器坏了"式的 `NameError`）必须把诊断带回响应 ——
+    以前这里把异常吞成 `saved={}`，于是"这个会话确实还没落过卡"与"报价存储这一路坏了"
+    在响应里长得一模一样，现场没法对账。**正的空值不带任何诊断键**，两种情形必须分得开。
+    """
+    # 不存在的实例一律 404（Spec §6）：以前 `_qq_state()` 的 setdefault 会静默新建一个
+    # "幽灵实例"，于是"没这个会话"与"有但空"在读接口上长得一模一样。
+    state = _qq_existing(session_id)
+    if state is None:
+        return _qq_session_not_found(session_id)
+    # 逐实例读 ACL（Spec §7）：无读权也回 404，不泄露存在性。
+    denied = require_quick_quote_access(session_id, user)
+    if denied:
+        return denied
+    saved = {}
+    read_error = None
+    try:
+        saved = cpq_quick_quote_price.find_quote("", session_id=_qq_text(session_id)) or {}
+    except Exception as exc:                                    # noqa: BLE001 - 读不到要如实上报，不许静默
+        read_error = {"type": type(exc).__name__,
+                      "message": _qq_text(str(exc)) or "报价读回失败（报价存储这一路可能坏了）"}
+        saved = {}
+    # 一份**可完整恢复**的读契约（Spec §6）：行业 / 模式 / 输入 / 匹配 / 基准 / 工作区 / 差异 /
+    # 报价 / 版本 / 归属 / 状态 / 修订号，缺一样刷新与重启后就恢复不到原处。
+    payload = {"ok": True, "quick_quote_session_id": _qq_text(session_id),
+               # 报价模式与行业随实例读回（Spec §2）：首页据此恢复"快速工作区"还是走精准链路。
+               "quote_mode": _qq_text(state.get("quote_mode")),
+               "industry": _qq_text(state.get("industry")),
+               "owner": _qq_text(state.get("owner_user_id")),
+               "owner_user_id": _qq_text(state.get("owner_user_id")),
+               "participants": list(state.get("participants") or []),
+               "inputs": state.get("inputs") or {},
+               "match": state.get("match") or {},
+               "baseline": state.get("baseline") or {},
+               "workspace": state.get("workspace") or {},
+               "diff": state.get("diff") or [],
+               "workflow_state": _qq_workflow_state(state),
+               "allowed_actions": _qq_allowed_actions(state),
+               "revision": int(state.get("revision") or 0),
+               "card": state.get("card") or {},
+               "transfer": state.get("transfer") or {},
+               "updated_at": _qq_text(state.get("updated_at")),
+               "quote": saved or state.get("quote") or {}, "saved_quote": saved,
+               "version_no": int((saved or {}).get("version_no") or state.get("versions") or 0)}
+    if quick_quote_session_repository.last_error:
+        # 落盘/读回出过问题时必须说出来，不许把"仓储坏了"显示成"这个会话真的是空的"。
+        payload["read_error"] = {"type": "repository", "message": quick_quote_session_repository.last_error}
+    if read_error:
+        # `ok` 保持 True（刷新本身成功了），但"为什么读不到"必须看得见。
+        payload["read_error"] = read_error
+    return payload
+
+
+def _handle_quick_quote_session_write(session_id: str, command: str, body, *,
+                                      user=None, idempotency_key: str = "") -> dict:
+    """把一条写命令派到具体处理器：先查实例存在性与 ACL，再校验**工作流顺序**，最后才落幂等。
+
+    Spec `quick-quote-full-flow-state-and-recovery.md` §3/§5/§6/§7：
+    - 未知 session → 404 `session_not_found`（不许造幽灵实例）；
+    - 逐实例 ACL（`require_quick_quote_access`）：无读权 404，有读无写 403；
+    - 乱序命令 → 409 `invalid_workflow_state` + `required_state` + `current_state`；
+    - 幂等键绑定 `(actor, session, command, 请求指纹)`，记录随实例持久化。
+    """
+    command = _qq_text(command)
+    sid = _qq_text(session_id)
+
+    denied = require_quick_quote_access(sid, user, write=True)
+    if denied:
+        return denied
+    state = _qq_existing(sid) or {}
+    current_state = _qq_workflow_state(state)
+    required = QUICK_QUOTE_REQUIRED_STATE.get(command)
+    if required is not None and current_state not in required:
+        return _qq_error(
+            "invalid_workflow_state",
+            "这一步还没到：命令「%s」要求实例处于「%s」，当前是「%s」。" % (
+                command, required[0], current_state),
+            409, required_state=required[0], current_state=current_state,
+            allowed_actions=_qq_allowed_actions(state))
+    fingerprint = _qq_fingerprint(body, command)
+
+    def produce():
+        if command == "match":
+            result = _handle_quick_quote_session_match(sid, body)
+        elif command == "baseline":
+            result = _handle_quick_quote_session_baseline(sid, body, user=user)
+        elif command == "workspace":
+            result = _handle_quick_quote_session_workspace(sid, body, user=user)
+        elif command == "price":
+            result = _handle_quick_quote_session_price(sid, body, user=user)
+        elif command == "confirm":
+            result = _handle_quick_quote_session_confirm(sid, body, user=user)
+        elif command == "transfer-to-precise":
+            result = _handle_quick_quote_session_transfer(sid, body, user=user)
+        else:
+            return _qq_error("unknown_command", "未知的快速报价命令：%s" % command, 404)
+        # 每个**成功**的写响应都带服务端状态（Spec §3）：前端按钮只消费它，不自己推断。
+        if isinstance(result, dict) and result.get("ok"):
+            result.update(_qq_state_envelope(_qq_existing(sid) or {}))
+        return result
+
+    return _qq_idempotent(sid, idempotency_key, produce, actor=_qq_actor_id(user),
+                          command=command, fingerprint=fingerprint)
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -2925,17 +4811,39 @@ class Handler(BaseHTTPRequestHandler):
 
     def _cors(self):
         self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Idempotency-Key")
 
     def _send_json(self, obj, status=200):
-        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        # 统一 JSON-safe 编码（Spec `e2e-quick-quote-executable-path.md` §2）：PG 直接取回的
+        # datetime / date / Decimal / UUID 必须先转成 ISO / 字符串。线上就是这里直接
+        # json.dumps 抛错，socket 被断开——连错误响应都发不出去。
+        body = json.dumps(_json_safe_response(obj), ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self._cors()
         self.end_headers()
         self.wfile.write(body)
+
+    def _acting_user(self) -> dict:
+        """这一轮是谁：**只认票上的人**（与 8010 的约定一致；请求体里的 user 一概忽略）。"""
+        token = ""
+        try:
+            header = self.headers.get("authorization", "") or ""
+        except Exception:                                        # pragma: no cover - 防御
+            header = ""
+        if header.lower().startswith("bearer "):
+            token = header[7:].strip()
+        if not token:
+            token = (parse_qs(urlparse(self.path).query).get("token") or [""])[0]
+        if not token:
+            return {}
+        try:
+            import cpq_auth
+            return cpq_auth.whoami(token) or {}
+        except Exception:                                        # pragma: no cover - 防御
+            return {}
 
     def _read_body(self) -> dict:
         length = int(self.headers.get("Content-Length", 0) or 0)
@@ -2953,11 +4861,40 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
+    def _quick_quote_write(self, path) -> bool:
+        """快速报价写命令分发（POST / PUT 共用；Spec §3）。命中返回 True，未命中 False。"""
+        if path == QUICK_QUOTE_SESSIONS_PATH:
+            # 建实例也必须走幂等（Spec §5）：双击 / 超时重试复用同一个 `X-Idempotency-Key`，
+            # 否则同一动作会建出两个实例、两张卡。
+            body = self._read_body()
+            key = (self.headers.get("X-Idempotency-Key") or body.get("idempotency_key") or "")
+            payload = _handle_quick_quote_session_create(
+                body, user=self._acting_user(), idempotency_key=key)
+        else:
+            match = QUICK_QUOTE_SESSION_RE.match(path or "")
+            if not match:
+                return False
+            params = match.groupdict()
+            body = self._read_body()
+            key = (self.headers.get("X-Idempotency-Key") or body.get("idempotency_key") or "")
+            payload = _handle_quick_quote_session_write(
+                params["session_id"], params["command"], body,
+                user=self._acting_user(), idempotency_key=key)
+        self._send_json(payload, 200 if payload.get("ok") else int(payload.get("status") or 400))
+        return True
+
+    def do_PUT(self):
+        # 快速报价工作区按 Spec §3 第 4 条走 PUT（只改白名单字段）；其余路径本服务不提供 PUT。
+        if self._quick_quote_write(urlparse(self.path).path):
+            return
+        self.send_error(404)
+
     def do_GET(self):
         parsed = urlparse(self.path)
         path = parsed.path
         if path == "/api/meta":
-            self._send_json(bridge.meta())
+            # industry 可选：只影响 ④产品技术参数的表头来源（不传按默认行业）
+            self._send_json(bridge.meta((parse_qs(parsed.query).get("industry") or [""])[0]))
         elif path == "/api/sessions":
             self._send_json({"sessions": list_history()})
         elif path == "/api/session":
@@ -2974,8 +4911,26 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/product/pick":
             # 选定产品：确定性取参数 + 查价（成品编码 -> md_clm_material_cost_cnf.material_code
             # -> material_unit_price），不经大模型
-            code = (parse_qs(parsed.query).get("code") or [""])[0]
-            self._send_json(pick_product(code))
+            query = parse_qs(parsed.query)
+            code = (query.get("code") or [""])[0]
+            # 行业是可选参数：不传按默认行业（既有调用点行为不变）
+            self._send_json(pick_product(code, (query.get("industry") or [""])[0]))
+        elif path == QUICK_QUOTE_CASES_PATH:
+            # 快速报价标准案例列表（逆向快速报价第 1 批）：只读；库不可用回 503 + 错误体。
+            payload = _handle_quick_quote_cases(parse_qs(parsed.query))
+            self._send_json(payload, 200 if payload.get("ok") else 503)
+        elif path == QUICK_QUOTE_SESSIONS_PATH or path.startswith(QUICK_QUOTE_SESSIONS_PATH + "/"):
+            # 快速报价业务实例读回（Spec §4「刷新后版本和价格一致」）：只读，不建、不写。
+            sid = path[len(QUICK_QUOTE_SESSIONS_PATH):].strip("/")
+            if not sid:
+                sid = (parse_qs(parsed.query).get("session_id") or [""])[0]
+            payload = _handle_quick_quote_read(sid, user=self._acting_user())
+            self._send_json(payload, 200 if payload.get("ok") else int(payload.get("status") or 400))
+        elif path == "/api/quote/identity":
+            # 业务实例身份链（Spec `e2e-quote-session-and-completion-closure.md` §2.2）：只读；
+            # 不唯一/读不到就回对应状态码，绝不猜一个继续。
+            payload = _handle_quote_identity(parse_qs(parsed.query))
+            self._send_json(payload, int(payload.get("status") or 200) if not payload.get("ok") else 200)
         elif path in ("/", "/index.html"):
             self._send_json({"service": "cpq-quote-agent", "steps": STEPS,
                              "hint": "工作台页面由 serve.py(:8010) 提供，本服务只出 API。"})
@@ -3010,10 +4965,48 @@ class Handler(BaseHTTPRequestHandler):
             self._handle_step1_stream()
         elif path == "/api/markup/fill":
             # 第 3/4 步加价计算：SQL 取规则 + 一次大模型调用（**流式**）
+            # —— 三个原行业的路径逐字不动（Spec §9）。
             self._handle_markup_stream()
+        elif path == PACKAGING_QUOTE_PRICE_PATH:
+            # 包装定价（包装第 8 批）：确定性计算，不取规则、不调模型。
+            data = self._read_body()
+            self._send_json(_handle_packaging_quote_price(data))
+        elif path == "/api/quote/step-gate":
+            # 第 3–6 步完成门禁（Spec §4）：只读，判据来自 cpq_agent_server.quote_step_completion_gate。
+            data = self._read_body()
+            payload = _handle_quote_step_gate(data)
+            self._send_json(payload, 200 if payload.get("ok") else 409)
+        elif path == "/api/quote/cost-handoff":
+            # 报价人员/技术回传载荷归一成结构化成本记录（Spec §3）：只读，不落库。
+            self._send_json(_handle_quote_cost_handoff(self._read_body()))
+        elif self._quick_quote_write(path):
+            # 快速报价工作区命令（Spec `e2e-quick-quote-executable-path.md` §3）：
+            # 建实例 / 匹配 / 选基准 / 改参数 / 重算 / 确认 / 转精准，响应已在上面的分支里发出。
+            pass
+        elif QUICK_QUOTE_CASE_ACTION_RE.match(path):
+            # 快速报价案例维护（逆向快速报价第 12 批）：补字段 / 改审核状态。只认票上的人。
+            params = _quick_quote_case_route(path)
+            payload = _handle_quick_quote_case_write(
+                params.get("case_code"), params.get("action"), self._read_body(),
+                user=self._acting_user())
+            status = 200
+            if not payload.get("ok"):
+                status = {"case_not_found": 404, "forbidden": 403}.get(payload.get("code"), 400)
+            self._send_json(payload, status)
+        elif path == cpq_quick_quote_file.QUICK_QUOTE_PARSE_PATH:
+            # 快速报价文件解析（逆向快速报价第 5 批）：报价侧只当统一解析服务的客户端。
+            self._send_json(_handle_quick_quote_parse(self._read_body()))
         elif path == "/api/extract":
             data = self._read_body()
             name = (data.get("name") or "file").strip()
+            from cpq_file_policy import capability,max_bytes,validate
+            mode=capability('quote_text',name)
+            if mode['mode']!='direct':
+                self._send_json({'ok':False,'name':name,'mode':mode['mode'],'error':mode['label']+'；此入口不提取该格式文字'})
+                return
+            if len(str(data.get('data') or ''))>max_bytes()*4//3+8:
+                self._send_json({'ok':False,'name':name,'error':'单文件超过16MiB上限'})
+                return
             try:
                 raw = base64.b64decode(data.get("data") or "", validate=False)
             except Exception:
@@ -3021,6 +5014,10 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if not raw:
                 self._send_json({"ok": False, "name": name, "error": "空文件"})
+                return
+            try:validate(name,len(raw),'quote_text')
+            except ValueError as exc:
+                self._send_json({'ok':False,'name':name,'error':str(exc)})
                 return
             text, err = _extract_text(name, raw)
             if text is None:
@@ -3042,7 +5039,8 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/import":
             data = self._read_body()
             try:
-                self._send_json(_import_quote(data))
+                result = _import_quote(data)
+                self._send_json(result, status=409 if result.get("code") == "formal_quote_blocked" else 200)
             except Exception as e:
                 traceback.print_exc()
                 self._send_json({"ok": False, "error": str(e)}, status=500)
@@ -3050,6 +5048,9 @@ class Handler(BaseHTTPRequestHandler):
             data = self._read_body()
             try:
                 blob = _build_quote_docx(data)
+            except ValueError as e:
+                self._send_json({"error": str(e), "code": "formal_quote_blocked"}, status=409)
+                return
             except Exception as e:
                 traceback.print_exc()
                 self._send_json({"error": str(e)}, status=500)
@@ -3121,7 +5122,41 @@ class Handler(BaseHTTPRequestHandler):
             pass
 
     def _handle_markup_stream(self):
-        self._handle_sse(_handle_markup_fill)
+        import cpq_wf
+        def execute(data,emit=None):
+            sid=str(data.get('sid') or '')
+            card=cpq_wf.get_card(sid) if sid else None
+            if not card or card.get('industry')!='packaging':
+                return _handle_markup_fill(data,emit)
+            from cpq_quote_workspace import read_snapshot,cost_fingerprint,product_cost_fields,technical_fields,save_pricing
+            user=self._acting_user()
+            step=data.get('step')
+            if not user or (user.get('role_code') not in cpq_wf.ADMIN_ROLES and
+                (not cpq_wf.can_do_step(user,step) or str(user.get('user_id')) not in
+                 {str(card.get('creator_user_id')),str(card.get('current_owner'))})):
+                return {'ok':False,'error':'只有本报价负责销售可以计算规则'}
+            if step not in (3,4) or int(card.get('current_step') or 0)<step or card.get('overall_status') in ('completed','awaiting_handoff'):
+                return {'ok':False,'error':'当前步骤不可计算规则'}
+            try:
+                snap=read_snapshot(sid,step) or {};pkg=snap.get('packaging_package') or {}
+                first=cpq_wf.step_snapshot(sid,1) or {}
+                code=(pkg.get('box_type') or {}).get('confirmed_box_type') or (pkg.get('requirement') or {}).get('box_type')
+                if not code:raise ValueError('回传产品编码缺失')
+                products=[{'产品系列':'包装','产品型号':code,'成品编码':code,
+                    '成品描述':(pkg.get('requirement') or {}).get('packaging_product_name'),**product_cost_fields(pkg)}]
+                payload={'sid':sid,'step':step,'products':products,'techparams':[technical_fields(pkg)]}
+                for key,suffix in (('basic','basic'),('dest','dest'),('payment','payment'),('logistics','logistics')):
+                    section=first.get('s1_'+suffix) or {};payload[key]=section.get('数据',section.get('data'))
+                if isinstance(payload.get('basic'),dict) and payload['basic'].get('所属组织')=='亿纬锂能':
+                    payload['basic']=dict(payload['basic'],所属组织='裕同包装')
+                result=_handle_markup_fill(payload,emit)
+                if not result.get('ok'):return result
+                if result.get('matched_products')==0:
+                    raise ValueError('系统规则计算未对应到当前成品编码，请重试，未保存零利润结果')
+                saved=save_pricing(sid,step,{},user,expected_cost_fingerprint=cost_fingerprint(pkg),rule_result=result)
+                return dict(result,**{'data':saved['data']})
+            except Exception as exc:return {'ok':False,'error':str(exc)}
+        return self._handle_sse(execute)
 
     def _handle_send(self):
         data = self._read_body()

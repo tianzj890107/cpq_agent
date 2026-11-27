@@ -31,7 +31,7 @@ from ..models.summary import SummaryDoc
 from ..models.workflow import ProcessReport, ReportRecipient, WorkflowReview
 from ..storage import store
 from ..time_utils import now_cst_str
-from . import auth, cpq_bridge, summary as summary_svc
+from . import auth, cpq_bridge, manufacturing_snapshot, summary as summary_svc
 
 # 3.1 允许 Agent / 看板改写的报告字段；单据号、编制人、审核发布留痕、版本号一律服务端维护。
 ALLOWED_REPORT_FIELDS = (
@@ -50,12 +50,19 @@ AUDIT_SENT_TO_QUOTE = "workflow:report_sent_to_quote"
 
 
 class ReportWorkflowError(Exception):
-    """报告流程的业务拒绝：门禁未过、状态不符或数据缺失，调用方映射成 HTTP。"""
+    """报告流程的业务拒绝：门禁未过、状态不符或数据缺失，调用方映射成 HTTP。
 
-    def __init__(self, message: str, status_code: int = 400):
+    `code` / `candidates` 与 2.3 同口径：只在落点冲突时非空，HTTP 层据此回 409 + 结构化 detail
+    （发布页要拿它列候选或弹「新建 + 原因」），其余拒绝保持既有形状。
+    """
+
+    def __init__(self, message: str, status_code: int = 400, *,
+                 code: str = "", candidates=None):
         super().__init__(message)
-        self.message = message
+        self.message = str(message)
         self.status_code = status_code
+        self.code = str(code or "")
+        self.candidates = list(candidates or [])
 
 
 # --------------------------------------------------------------------------- #
@@ -100,14 +107,93 @@ def digest_value(value) -> str:
 
 
 def report_source_payload(snapshot: dict) -> dict:
-    """报告审核依据只取业务数据，排除会随审计写入变化的项目 meta。"""
+    """报告审核依据只取业务数据，排除会随审计写入变化的项目 meta。
+
+    包装项目没有 legacy `steps`，它的依据是统一制造快照（零件 / BOM / 工艺路线 /
+    成本），所以那一份也进摘要 —— 否则包装报告会拿着空 IR 生成、0 零件 0 成本
+    （Spec `e2e-packaging-downstream-handoff-report.md` §5）。
+    """
     source = snapshot or {}
+    manufacturing = source.get("manufacturing") or {}
     return {
         "device_name": source.get("device_name"),
         "ir": source.get("ir") or {},
         "steps": source.get("steps") or {},
         "summary": source.get("summary") or {},
+        "manufacturing": manufacturing,
+        "source_fingerprints": manufacturing.get("source_fingerprints") or {},
     }
+
+
+def manufacturing_source(project_id: str) -> dict:
+    """这次报告依据的统一制造快照（Spec §2）。
+
+    `loaded_at` 是"什么时候读的"，不是业务依据 —— 摘进来会让同一份数据的摘要每次
+    都变，`source_is_current()` 就永远为假。指纹仍按业务数据算，不含它。
+    """
+    snapshot = manufacturing_snapshot.load_snapshot(project_id)
+    snapshot.pop("loaded_at", None)
+    return snapshot
+
+
+def packaging_conclusion(snapshot: dict) -> str:
+    """包装项目的报告结论句：如实说清零件/工序/成本与缺口，不留"尚未接入"式占位。"""
+    summary = manufacturing_snapshot.summarize(snapshot or {})
+    cost = (snapshot or {}).get("cost") or {}
+    parts_total = summary.get("parts_total") or 0
+    process_total = summary.get("process_total") or 0
+    cost_total = summary.get("cost_total") or 0.0
+    gaps_total = summary.get("gaps_total") or 0
+    text = ("包装链路已出零件 %d 件、工序 %d 道，成本合计 %s CNY"
+            % (parts_total, process_total, cost_total))
+    if summary.get("cost_ready") and gaps_total:
+        text += "；仍有 %d 项缺口，报价前需补齐或由业务签字带缺口放行" % gaps_total
+    elif not summary.get("cost_ready"):
+        text += "；成本尚未测算完成"
+    else:
+        text += "；成本已闭合，无待补缺口"
+    try:
+        estimate_id = str(cost.get("estimate_id") or "")
+    except Exception:                       # noqa: BLE001
+        estimate_id = ""
+    if estimate_id:
+        text += "（estimate_id=%s）" % estimate_id
+    return text
+
+
+def _aggregate_with_snapshot(project_id: str) -> dict:
+    """`summary.aggregate()` + 统一制造快照：报告与来源一致性判定必须用同一份。"""
+    aggregate = summary_svc.aggregate(project_id)
+    aggregate["manufacturing"] = manufacturing_source(project_id)
+    return aggregate
+
+
+def packaging_report_lines(snapshot: dict) -> dict:
+    """包装项目的报告要点/风险（Spec §2.1）：缺口如实展示，不以"IR 为空"代替。"""
+    payload = snapshot or {}
+    summary = manufacturing_snapshot.summarize(payload)
+    if not summary.get("source") and not summary.get("ready"):
+        return {"highlights": [], "risks": []}
+    cost = payload.get("cost") or {}
+    highlights: list = []
+    if summary.get("parts_total"):
+        highlights.append("零件 %d 件" % summary["parts_total"])
+    if summary.get("bom_items"):
+        highlights.append("BOM %d 行" % summary["bom_items"])
+    if summary.get("process_total"):
+        highlights.append("工序 %d 道" % summary["process_total"])
+    if summary.get("cost_ready"):
+        highlights.append("成本合计 %s CNY" % summary.get("cost_total"))
+    risks: list = []
+    for gap in (cost.get("gaps") or []):
+        text = gap.get("detail") or gap.get("code") or ""
+        if text:
+            risks.append(str(text))
+    for item in (payload.get("unavailable") or []):
+        text = item.get("message") or item.get("code") or ""
+        if text:
+            risks.append(str(text))
+    return {"highlights": highlights, "risks": list(dict.fromkeys(risks))}
 
 
 def _ensure_project(project_id: str) -> None:
@@ -142,9 +228,11 @@ def prerequisite_issues(project_id: str) -> list[str]:
     if requirement.get("status") != "approved":
         issues.append("需求单尚未由工艺技术总监审核通过")
 
-    ir = store.load_ir(project_id) or {}
-    if not (ir.get("parts") or []):
-        issues.append("2.1 图纸解析尚未形成有效零件 IR")
+    # 2.1 的零件清单以**统一制造快照**为准：包装链路的零件在 packaging parts 文档里，
+    # 只读 legacy IR 会把"已经跑完 2.1"的包装项目判成"未完成"（Spec §5）。
+    snapshot = manufacturing_source(project_id)
+    if not snapshot.get("ready"):
+        issues.append(manufacturing_snapshot.blocked_message(snapshot))
 
     if "material" in TECH_SUBSTEPS:
         material_doc = store.load_material(project_id)
@@ -250,7 +338,8 @@ def content_issues(doc: ProcessReport) -> list[str]:
 
 
 def source_is_current(project_id: str, doc: ProcessReport) -> bool:
-    current = summary_svc.aggregate(project_id)
+    # 与 new_report() 用同一份投影：一边带快照、一边不带，就会永远判成"来源已变"。
+    current = _aggregate_with_snapshot(project_id)
     return digest_value(report_source_payload(doc.source_snapshot)) == digest_value(
         report_source_payload(current))
 
@@ -271,9 +360,25 @@ def ready_gaps(project_id: str, doc: Optional[ProcessReport] = None) -> list[str
 # --------------------------------------------------------------------------- #
 def new_report(project_id: str, user: dict) -> ProcessReport:
     requirement = store.load_requirement(project_id) or {}
-    aggregate = summary_svc.aggregate(project_id)
-    summary = aggregate.get("summary") or {}
-    device_name = aggregate.get("device_name") or "未命名项目"
+    # 统一制造快照进依据：包装项目据此拿到零件 / BOM / 工序 / 成本与缺口（Spec §5）。
+    aggregate = _aggregate_with_snapshot(project_id)
+    snapshot = aggregate.get("manufacturing") or {}
+    summary = dict(aggregate.get("summary") or {})
+    snapshot_lines = packaging_report_lines(snapshot)
+    if not summary.get("highlights"):
+        summary["highlights"] = snapshot_lines["highlights"]
+    if not summary.get("risks"):
+        summary["risks"] = snapshot_lines["risks"]
+    # 包装项目没有 legacy 摘要：结论句由制造快照的现状生成，不留空结论
+    # （否则 3.1 会以"没有内容"为由挡住送审，而其实零件与成本都在）。
+    req_data = requirement.get("data") or {}
+    if not summary.get("conclusion") and (snapshot.get("ready") or req_data.get("industry") == "packaging"):
+        summary["conclusion"] = (packaging_conclusion(snapshot) if snapshot.get("ready") else
+            "包装内部草稿：零件尺寸、工艺或成本证据尚未齐全；成本尚未测算完成，不能正式报价或发布报告。")
+    device_name = (aggregate.get("device_name")
+                   or req_data.get("packaging_product_name") or req_data.get("title")
+                   or requirement.get("product_name")
+                   or "未命名项目")
     now = now_str()
     preparer = (user or {}).get("display_name") or (user or {}).get("username", "system")
     number = report_no(project_id)
@@ -794,7 +899,10 @@ def _bridge_call(action, *args, **kwargs):
     try:
         return action(*args, **kwargs)
     except cpq_bridge.BridgeRejected as exc:
-        raise ReportWorkflowError(str(exc), 400) from exc
+        # 与 2.3 同一口径：落点冲突带 code / candidates 升 409，其余仍是 400 + 文案。
+        raise ReportWorkflowError(str(exc), 409 if cpq_bridge.is_conflict(exc) else 400,
+                                  code=getattr(exc, "code", ""),
+                                  candidates=getattr(exc, "candidates", [])) from exc
     except cpq_bridge.BridgeUnavailable as exc:
         raise ReportWorkflowError(f"业务数据库/报价服务暂不可用：{exc}", 503) from exc
 
@@ -835,19 +943,51 @@ def _technical_result(project_id: str, title: str) -> dict:
     """回传用的技术结果：参数、工艺、零件与组装成本。复用 2.3 的同一份口径。"""
     from . import cost_flow, integration
 
+    requirement = store.load_requirement(project_id) or {}
+    if (requirement.get('data') or {}).get('industry') == 'packaging':
+        package=cost_flow._packaging_package_of(project_id)
+        if not package or (package.get('cost') or {}).get('stale'):
+            raise ReportWorkflowError('当前包装成本账不可用，请重算后回传；不使用旧整机成本',409)
+        from . import packaging_handoff
+        result=packaging_handoff.bridge_result(package)
+        result.update(product_name=title,assembly_name=title)
+        return result
+
     try:
         plan = integration.load_plan(project_id)
     except Exception:
         return {"tech_project_id": project_id}
     if plan is None or not (plan.cost and plan.cost.items):
-        return {"tech_project_id": project_id}
+        # 包装链路没有 2.2 的整合方案（成本在 packaging_cost 文档里），原来在这里直接
+        # 返回空结果 —— 销售接着报价时看不到零件/工序/成本（Spec §5）。改读统一制造快照。
+        snapshot = manufacturing_source(project_id)
+        if not snapshot.get("ready"):
+            return {"tech_project_id": project_id}
+        cost = snapshot.get("cost") or {}
+        return {
+            "tech_project_id": project_id,
+            "project_id": project_id,
+            "source": snapshot.get("source"),
+            "business_case_id": store.load_business_case(project_id).get("business_case_id", ""),
+            "manufacturing": manufacturing_snapshot.summarize(snapshot),
+            "parts_total": snapshot.get("parts_total") or 0,
+            "process_total": snapshot.get("process_total") or 0,
+            "cost": {key: cost.get(key) for key in
+                     ("estimate_id", "total_cost", "material_total", "process_total",
+                      "labor_total", "tooling_total", "packaging_total", "freight_total",
+                      "has_gaps", "currency", "quote_quantity")},
+            "gaps": list(cost.get("gaps") or []),
+            "source_fingerprints": snapshot.get("source_fingerprints") or {},
+        }
     requirement = store.load_requirement(project_id) or {}
     return cost_flow.integration_quote_result(project_id, plan, title, requirement)
 
 
 def send_to_quote(project_id: str, user: dict, *, note: str = "", token: str = "",
                   target_type: str = "", target_role_code: str = "",
-                  target_user_id: str = "", source_task_id: str = "") -> dict:
+                  target_user_id: str = "", source_task_id: str = "",
+                  business_case_id: str = "", create_new: bool = False,
+                  create_reason: str = "") -> dict:
     """3.3 → 销售经理：把**已发布报告**回传报价，让销售接着往下走。
 
     这是报告语义明确的专用入口，不再复用 2.2/2.3 的 `/integration/send-to-quote`：
@@ -875,20 +1015,31 @@ def send_to_quote(project_id: str, user: dict, *, note: str = "", token: str = "
     # 结果版本按**报告版本**走：同一版报告重复点击只交一次，换版后才是新的交接。
     result_version = f"report-v{doc.version}"
 
-    outcome = _bridge_call(
-        cpq_bridge.report_handoff, token, project_id, title,
-        cost_flow.requirement_customer(requirement, req_data),
-        str(requirement.get("product_name") or req_data.get("product_name") or ""),
-        note or f"已发布报告 {doc.report_no} V{doc.version}，请继续报价",
-        # 来源任务号：路由直接传进来的优先，其次才是需求单里记着的那一条；服务端会在
-        # 那一次回传命令的同一个事务里把它关掉（不再另发关闭请求）。
-        str(source_task_id or req_data.get("source_task_id") or ""),
-        str(req_data.get("source_session_id") or ""),
-        result, package, result_version,
-        str(doc.report_no or ""),
-        str(target_type or ""), str(target_role_code or ""), str(target_user_id or ""),
-        # 报告回传也带项目实例号：服务端凭它认回原报价卡片，而不是靠散落线索猜。
-        business_case_id=cost_flow.business_case_of(project_id))
+    def _handoff():
+        """真正的调用点（`_bridge_call` 只负责把桥接失败翻成业务错误）。
+
+        报告回传也带项目实例号：服务端凭它认回原报价卡片，而不是靠散落线索猜；
+        调用方显式传入优先（历史项目恢复后用它能立刻认回），未传时保持既有口径。
+        落点冲突的恢复三件套一并送出去 —— 服务端只在"没有找到卡片 / 命中多张"时才用得上。
+        """
+        return cpq_bridge.report_handoff(
+            token, project_id, title,
+            cost_flow.requirement_customer(requirement, req_data),
+            str(requirement.get("product_name") or req_data.get("product_name") or ""),
+            note or f"已发布报告 {doc.report_no} V{doc.version}，请继续报价",
+            # 来源任务号：路由直接传进来的优先，其次才是需求单里记着的那一条；服务端会在
+            # 那一次回传命令的同一个事务里把它关掉（不再另发关闭请求）。
+            str(source_task_id or req_data.get("source_task_id") or ""),
+            str(req_data.get("source_session_id") or ""),
+            result, package, result_version,
+            str(doc.report_no or ""),
+            str(target_type or ""), str(target_role_code or ""), str(target_user_id or ""),
+            business_case_id=str(business_case_id or "").strip()
+                            or cost_flow.business_case_of(project_id),
+            create_new=bool(create_new),
+            create_reason=str(create_reason or ""))
+
+    outcome = _bridge_call(_handoff)
 
     # 技术侧留痕：报告回传后整机计划里的 quote_handoff 指向同一个报价会话，
     # 历史页面与 3.3 的"回传结果"都从这一份数据读，不另存。
@@ -916,6 +1067,15 @@ def send_to_quote(project_id: str, user: dict, *, note: str = "", token: str = "
         except Exception:
             pass
 
+    # 恢复留痕（历史项目一次性认回时由 /quote-link/recover 写入）：界面要能显示
+    # "这一版是新建的还是认回的、谁在什么时候恢复的"，所以四键原样回给前端。
+    case_doc = store.load_business_case(project_id) or {}
+    recovery = {
+        "recovered_from_project_id": str(case_doc.get("recovered_from_project_id") or ""),
+        "recovery_reason": str(case_doc.get("recovery_reason") or ""),
+        "recovered_by": str(case_doc.get("recovered_by") or ""),
+        "recovered_at": str(case_doc.get("recovered_at") or ""),
+    }
     return {
         "report_no": doc.report_no,
         "version": doc.version,
@@ -923,6 +1083,12 @@ def send_to_quote(project_id: str, user: dict, *, note: str = "", token: str = "
         "handoff": handoff,
         "quote_session_id": outcome.get("quote_session_id") or "",
         "linked_by": outcome.get("linked_by") or "",
+        # 与成本侧 cost_flow 对齐：这次落到了哪张报价卡片、冲突时有哪些候选、恢复留痕。
+        "business_case_id": str(outcome.get("business_case_id") or ""
+                                or business_case_id or ""
+                                or cost_flow.business_case_of(project_id)),
+        "candidates": list(outcome.get("candidates") or []),
+        "recovery": recovery,
         "new_card": bool(outcome.get("new_card")),
         "already_sent": bool(outcome.get("already_sent")),
         "already_completed": bool(outcome.get("already_completed")),

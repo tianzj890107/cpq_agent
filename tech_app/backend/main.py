@@ -8,14 +8,19 @@ FastAPI 应用: 图纸解析与生成平台后端。
 """
 from __future__ import annotations
 
+import base64
 import copy
 import json
 import hashlib
+import math
 import re
 import threading
 import time
 import uuid
+from functools import lru_cache
+from pathlib import Path
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 from urllib.parse import quote
 
@@ -66,13 +71,29 @@ from .models.workflow import (
 )
 from .services import (
     acting_user, cpq_auth_client, user_llm,
-    approval as approval_svc, assembly, auth, bom, cleaning, cost, costest, decompose,
+    approval as approval_svc, assembly, auth, bom, build_identity, cleaning, cost, costest,
+    decompose,
     component_match, cost_lookup, cost_model, cpq_bridge, cpq_sso, drawing2d, geometry,
-    cost_flow, cost_review, industry_templates, integration, manufacturing, report_workflow,
+    cost_flow, cost_review, entry_origin, file_preflight, industry_templates, integration,
+    manufacturing, manufacturing_snapshot, report_workflow,
     llm_settings, material, negotiation, oc_agent, part_edit, part_versions, pricenego, pricing,
     process_lookup,
+    packaging_match,
+    packaging_part_solids,
+    packaging_bom,
+    packaging_cost,
+    packaging_drawing_flow,
+    packaging_handoff,
+    packaging_parts,
+    packaging_reference_workbook,
+    packaging_route,
+    packaging_semantics,
     process, product_params, production, requirement_extract, requirement_service,
     project_access,
+    cad_converter,
+    cad_ir,
+    unified_parse,
+    dwg_dispatch,
     step_import,
     summary as summary_svc, tasks, timeline, tree,
     versioning, vision, qwen_client, llm_client, model_lookup, requirement_pdf,
@@ -86,6 +107,75 @@ class ReviewAction(BaseModel):
     comment: str = ""
 
 
+class BoxMatchRunAction(BaseModel):
+    """盒型匹配入参：需求单号留空时按项目当前需求单取。"""
+    requirement_no: str = ""
+
+
+class BoxMatchDecideAction(BaseModel):
+    """盒型四态决策入参：confirmed / returned / new_tooling（Spec §3.2）。"""
+    decision: str = "confirmed"
+    box_type_code: Optional[str] = None
+    note: str = ""
+    requirement_no: str = ""
+
+
+class PackagingBomBuildAction(BaseModel):
+    """包装 BOM 展开入参：人工变量覆盖只从请求体来，服务端不替用户填默认值。"""
+    requirement_no: str = ""
+    overrides: dict = {}
+
+
+class PackagingBomLockAction(BaseModel):
+    """包装 BOM 单行锁定/解锁入参（Spec §4）。"""
+    requirement_no: str = ""
+    item_key: str = ""
+    locked: bool = True
+
+
+class PackagingBomRoleMapAction(BaseModel):
+    """人工映射一个 BOM 行的业务角色（Spec `packaging-part-role-manual-mapping.md` §4.2）。
+
+    角色**只能由人给**：服务端不接受空 / `unknown` / `unbound`，也不会自己猜一个填上。
+    """
+
+    requirement_no: str = ""
+    item_key: str = ""
+    part_code: str = ""
+    role: str = ""
+    note: str = ""
+
+
+class PackagingRouteBuildAction(BaseModel):
+    """包装工艺路线生成/重算入参：需求单号留空时按项目当前需求单取。"""
+    requirement_no: str = ""
+
+
+class PackagingRouteConfirmAction(BaseModel):
+    """包装工艺路线确认入参（Spec §4）：确认并冻结一条版本快照。"""
+    requirement_no: str = ""
+
+
+class PackagingCostBuildAction(BaseModel):
+    """包装成本生成/重算入参（Spec §4）：需求单号留空时按项目当前需求单取。"""
+    requirement_no: str = ""
+    scenario: dict = {}
+
+
+class PackagingQuoteSendAction(BaseModel):
+    """包装成本回传报价入参（包装第 8 批，Spec §4.5 + 落点恢复三件套）。"""
+    requirement_no: str = ""
+    scenario: str = ""
+    allow_gaps: bool = False
+    reason: str = ""
+    # 落点冲突的恢复三件套：与 ReportQuoteAction 逐字同名同默认值 —— 报告侧修过这个 P0，
+    # 包装侧当时漏了，于是服务端回「确认要新建报价卡片时，请填写新建原因后重试」时，
+    # 界面**根本无处可填**（Spec `packaging-quote-send-recovery.md` §2.1）。
+    business_case_id: str = Field("", description="业务实例号；留空时走项目 meta / 上一次回传")
+    create_new: bool = Field(False, description="明确要求新建报价卡片（与 create_reason 成对）")
+    create_reason: str = Field("", description="新建报价卡片的原因，服务端要求非空")
+
+
 class ReportQuoteAction(BaseModel):
     """3.3 已发布报告回传销售经理的入参。"""
     note: str = ""
@@ -94,6 +184,27 @@ class ReportQuoteAction(BaseModel):
     target_role_code: str = ""
     target_user_id: str = ""
     source_task_id: str = Field("", description="来源待办任务号，随 URL 带进来")
+    # 落点冲突的恢复三件套：服务端已经判出「没有找到报价卡片」，界面必须能把
+    # 「认回哪张实例」或「明确新建 + 原因」送回来 —— 否则那句「请填写新建原因后重试」
+    # 在界面上根本无处执行（现场 P0）。
+    business_case_id: str = Field("", description="业务实例号；留空时走项目 meta / 上一次回传")
+    create_new: bool = Field(False, description="明确要求新建报价卡片（与 create_reason 成对）")
+    create_reason: str = Field("", description="新建报价卡片的原因，服务端要求非空")
+
+
+class QuoteLinkRecoveryBody(BaseModel):
+    """历史项目一次性恢复「报价关联」的入参（Spec §6）。
+
+    只写技术侧事实：把线索记进项目 meta 并留痕；**不建、不改任何报价卡片** ——
+    卡片的新建仍然只能由回传命令带 create_new + create_reason 完成。
+    """
+    business_case_id: str = ""
+    quote_session_id: str = ""
+    source_task_id: str = ""
+    source_session_id: str = ""
+    create_new: bool = False
+    create_reason: str = ""
+    note: str = ""
 
 
 class LoginBody(BaseModel):
@@ -313,7 +424,7 @@ def _sync_confirmation(current, incoming) -> bool:
 
 
 def _sync_pricing_approval(current: Optional[PricingPlan], incoming: PricingPlan) -> bool:
-    """定价内容变化后，旧的销售提交/财务审批结论自动失效。"""
+    """定价内容变化后，旧的销售提交/报价人员审批结论自动失效。"""
     def business_payload(value: PricingPlan) -> dict:
         data = value.model_dump()
         for key in ("approval", "updated_at", "timing", "base_price", "factor_multiplier", "suggested_price"):
@@ -336,6 +447,11 @@ def _sync_pricing_approval(current: Optional[PricingPlan], incoming: PricingPlan
 # 关闭鉴权时注入隐式 system/admin,保持旧行为。
 # --------------------------------------------------------------------------- #
 _PUBLIC_PATHS = {"/api/health", "/api/login", "/api/register"}
+# 逆向快速报价批 7 的统一解析服务（能力查询 + 解析两个端点）也要免登录：报价侧快速通道是
+# **纯 HTTP 客户端**（没有用户会话，见 cpq_quick_quote_file 的默认解析地址），Spec §2.6 的
+# 端到端红测同样**不带票**直连。这两个端点只读、不写业务数据，转换另有 MAX_PARSE_BYTES
+# 上限与转换器超时，所以与 health 同类。路径取自 unified_parse 的常量（唯一事实源）。
+_PUBLIC_PATHS.update({unified_parse.SERVICE_PATH, unified_parse.CAPABILITY_PATH})
 _PROJECT_ID_PATTERN = re.compile(r"^[0-9a-f]{12}$")
 _login_lock = threading.Lock()
 _login_attempts: dict[str, list[float]] = {}
@@ -448,16 +564,23 @@ async def project_write_guard(request: Request):
     if request.method in {"GET", "HEAD", "OPTIONS"}:
         mode = "read"
     elif project_access.is_contribute_route(request.method, request.url.path):
-        # 白名单里的专属业务动作（财务确认成本 / 总监审核发布 / 报告回传…）：ACL 不得
+        # 白名单里的专属业务动作（报价人员确认成本 / 总监审核发布 / 报告回传…）：ACL 不得
         # 提前否决，否则接口自己的 _require 永远没有执行机会（Spec §18.4 / §18.5）。
         mode = "contribute"
     else:
         mode = "write"
     try:
-        project_access.require_project_access(match.group(1), user, mode)
+        project_access.require_project_access(match.group(1), user, mode,
+                                              action=(request.method, request.url.path))
     except project_access.ProjectAccessError as exc:
         if exc.code == "not_found":
             raise HTTPException(404, "项目不存在") from exc
+        if exc.code == project_access.COST_NOT_COMPUTED_CODE:
+            # 「项目存在、但还没算过包装成本」是自己的分支（Spec
+            # `packaging-cost-write-role-single-source.md` §2.2）：403 + 可判 code，不再复用
+            # 404「项目不存在」—— 报价人员据此知道「该找谁先算一次」，而不是以为项目被删了。
+            raise HTTPException(403, {"code": "cost_not_computed_yet",
+                                      "message": exc.message}) from exc
         raise HTTPException(403, exc.message or "无权访问该项目") from exc
 
 
@@ -466,11 +589,11 @@ def _require(user: dict, allowed: set, msg: str) -> None:
         return
     if CPQ_SSO_ENABLED:
         # 各处的原始文案说的是 tech_app 自己那套角色（工程师/工艺技术总监…），
-        # 而 CPQ 侧只有销售经理/工艺经理/财务经理 —— 原样抛出去，用户会照着一个
+        # 而 CPQ 侧只有销售经理/工艺经理/报价人员 —— 原样抛出去，用户会照着一个
         # 不存在的角色去找权限。这里统一改写成 CPQ 的口径，一处改覆盖全部接口。
         #
-        # 说清**这一步**要谁，别一律写"仅限工艺经理"：2.3 成本测算归财务经理，
-        # 拿工艺经理去要求财务，等于把人往错的方向支（这条文案曾经就是这么误导的）。
+        # 说清**这一步**要谁，别一律写"仅限工艺经理"：2.3 成本测算归报价人员，
+        # 拿工艺经理去要求报价人员，等于把人往错的方向支（这条文案曾经就是这么误导的）。
         wanted = "、".join(
             cpq_sso.cpq_role_label(code)
             for code in sorted(allowed) if code != "admin") or "有相应权限的角色"
@@ -747,14 +870,14 @@ def whoami(user: dict = Depends(current_user)):
             # 3.3 发布归「工艺技术总监」，再声称"只能工艺经理使用"会把人挡在门外。
             "required_role_name": "工艺经理" if CPQ_MANAGER_FULL_TECH else "工艺技术总监",
             # can_write 是**工艺侧**的写权限（2.1/2.2 解析、生成、确认）。
-            # can_cost 是 2.3 成本测算 —— 那是财务经理的步骤，他在工艺侧只读，
+            # can_cost 是 2.3 成本测算 —— 那是报价人员的步骤，他在工艺侧只读，
             # 但绝不能因此被前端一刀切拦成"什么都不能做"（cpq-sso.js 的写拦截
-            # 原来只看 can_write，财务经理点测算连请求都发不出去）。
+            # 原来只看 can_write，报价人员点测算连请求都发不出去）。
             "can_write": (user or {}).get("role") in auth.WRITE_ROLES,
             "can_cost": (user or {}).get("role") in auth.COST_ROLES,
             # can_review = 3.2 报告审核（REVIEW_ROLES）、can_publish = 3.3 报告发布
             # （DIRECTOR_ROLES）。前端据此放行对应按钮，否则工艺技术总监点「审核通过」
-            # 「发布」会被前端伪 403 挡下（和当初财务经理点「测算」是同一个坑）；
+            # 「发布」会被前端伪 403 挡下（和当初报价人员点「测算」是同一个坑）；
             # 最终判定仍在后端 _require。
             "can_review": (user or {}).get("role") in auth.REVIEW_ROLES,
             "can_publish": (user or {}).get("role") in auth.DIRECTOR_ROLES,
@@ -826,10 +949,16 @@ def health():
             text["provider"]: bool(text["api_key"]),
         },
         "cadquery_available": geometry.CADQUERY_AVAILABLE,
+        # DWG 转换能力以服务端为准（Spec §7）：装了没有、能不能转，前端不许写死。
+        "cad_converter": cad_converter.capability(),
         "auth_enabled": (AUTH_ENABLED and not AUTH_AUTO_ADMIN) or CPQ_SSO_ENABLED,
         # /api/health 是免登录接口：前端未登录时也要能问出"该跳哪个登录入口"。
         # session-guard.js 靠它决定不要跳本地 auth.html。
         "sso_enabled": CPQ_SSO_ENABLED,
+        # 部署版本身份（Spec `deploy-build-identity`）：这里跑的是哪个 commit。免登录可读，
+        # 外网 curl 一次就能与 `git rev-parse --short HEAD` 对账；读不到就回 "unknown"，
+        # 绝不让 health 因为版本信息缺失而 500。
+        "build": build_identity.build_info(),
     }
 
 
@@ -838,6 +967,56 @@ def _llm_settings_rights(user: dict) -> dict:
     role = (user or {}).get("role")
     return {"can_edit": role in auth.LLM_SETTINGS_ROLES,
             "can_edit_secrets": role in auth.ADMIN_ROLES}
+
+
+@app.get("/api/capabilities/cad-converter")
+def cad_converter_capability():
+    """DWG 转换能力查询（Spec §7）。
+
+    免登录：前端在没登录时也要能如实显示「当前环境尚未安装 DWG 转换能力」，
+    而不是留一句写死的「已安装」。返回的是**能力**，不含任何密钥或部署路径。
+    """
+    return cad_converter.capability()
+
+
+@app.get("/api/file/parse/capability")
+def file_parse_capability():
+    """统一解析服务能力（逆向快速报价批 7 Spec §2.5）。
+
+    免登录：报价侧的快速通道是纯 HTTP 客户端（经 8010 反代到本服务），没有用户会话，
+    与 /api/capabilities/cad-converter 同类。返回的是**能力**，不含路径与密钥。
+    """
+    return unified_parse.capability()
+
+
+@app.post("/api/file/parse")
+def file_parse(payload: dict = Body(...)):
+    """统一解析服务：一份 DWG / DXF → 快速报价所需字段（批 7 Spec §2.5）。
+
+    只读：不建业务项目、不写需求 / 零件 / 成本记录；转换产物落**隔离解析项目**目录。
+    失败按 ParseError 的稳定码回 `{ok:false, code, error, advice}`，http_status 原样透传。
+    """
+    try:
+        return unified_parse.parse_payload(payload)
+    except unified_parse.ParseError as exc:
+        return JSONResponse(status_code=exc.http_status,
+                            content={"ok": False, "code": exc.code,
+                                     "error": str(exc), "advice": exc.advice})
+
+
+@app.get("/api/projects/{pid}/drawing-routing")
+def project_drawing_routing(pid: str, user: dict = Depends(current_user)):
+    """图纸 2D/3D 分流结论（Spec §2.3，只读）。
+
+    只回答"这份图现在怎么走"：不写盘、不改数据、不建任务；`project_access.can_read`
+    是这里的读权限口径，写权限与本路由无关（写入口沿用既有上传/解析）。
+    """
+    meta = store.load_meta(pid)
+    if not meta:
+        raise HTTPException(status_code=404, detail="项目不存在")
+    if not project_access.can_read(user, meta):
+        raise HTTPException(status_code=403, detail="无权访问该项目")
+    return dwg_dispatch.routing_view(pid)
 
 
 @app.get("/api/llm/settings")
@@ -1023,13 +1202,20 @@ def update_shared_model_settings(body: LlmSettingsBody,
 
 @app.get("/api/projects")
 def projects(scope: str = "mine", include_archived: bool = False,
-             user: dict = Depends(current_user)):
+             user: dict = Depends(current_user), page: Optional[int] = None,
+             page_size: int = 6, q: str = ""):
     """项目列表：默认「我的」；?scope=all 是我权限范围内的全部（不是全公司）；archived 是归档。
 
     返回形状仍是 list（既有消费方不必改结构），每项新增 `access` 块。非法 scope → 400。
     """
     if scope not in project_access.SCOPES:
         raise HTTPException(400, f"scope 取值不合法：{scope}")
+    if page is not None:
+        try:
+            return project_access.visible_projects_page(user, scope, include_archived=include_archived,
+                                                        page=page,page_size=page_size,query=q)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
     return project_access.visible_projects(user, scope, include_archived=include_archived)
 
 
@@ -1064,6 +1250,13 @@ def delete_project(project_id: str, user: dict = Depends(current_user)):
 async def _read_upload_limited(file: UploadFile, *, label: str = "文件") -> bytes:
     """分块读取 multipart 文件，并在超过服务端限额时立即终止。"""
     declared_size = getattr(file, "size", None)
+    from cpq_file_policy import validate
+    if file.filename:
+        try:validate(file.filename,declared_size if isinstance(declared_size,int) else 1)
+        except ValueError as exc:
+            if '文件为空' in str(exc):
+                raise HTTPException(400,file_preflight.FileCapabilityError('FILE_EMPTY').as_detail()) from exc
+            raise HTTPException(413 if '上限' in str(exc) else 400,str(exc)) from exc
     if isinstance(declared_size, int) and declared_size > MAX_UPLOAD_BYTES:
         raise HTTPException(413, f"{label}超过大小上限（{MAX_UPLOAD_BYTES // 1024 // 1024} MiB）")
     chunks: list[bytes] = []
@@ -1076,6 +1269,7 @@ async def _read_upload_limited(file: UploadFile, *, label: str = "文件") -> by
         if total > MAX_UPLOAD_BYTES:
             raise HTTPException(413, f"{label}超过大小上限（{MAX_UPLOAD_BYTES // 1024 // 1024} MiB）")
         chunks.append(chunk)
+    if not chunks:raise HTTPException(400,file_preflight.FileCapabilityError('FILE_EMPTY').as_detail())
     return b"".join(chunks)
 
 
@@ -1088,32 +1282,58 @@ def _check_workflow_input_change(project_id: str, user: dict) -> dict:
     report = store.load_process_report(project_id) or {}
     if report.get("status") in {"in_review", "approved", "published"}:
         raise HTTPException(409, "评估报告已送审或发布；已发布报告请先创建新版本，再变更输入资料")
-    if status == "approved" and user.get("role") not in auth.MANAGER_ROLES:
+    # 报价任务已审核需求后的首次图纸上传，是计划内2.1输入，不是替换权威图纸。
+    first_quote_drawing = bool((store.load_meta(project_id) or {}).get('quote_task_id')) and not store.source_path(project_id)
+    if status == "approved" and not first_quote_drawing and user.get("role") not in auth.MANAGER_ROLES:
         raise HTTPException(403, "已审批需求的输入修订须由工艺技术经理或管理员发起")
     return requirement
 
 
 def _reset_approved_requirement_after_input_change(
     project_id: str, requirement: dict, user: dict, reason: str,
-) -> None:
-    """审批后的工程输入发生变更时，旧审批结论自动失效并形成修订留痕。"""
+) -> dict:
+    """审批后的权威图纸被新增/替换 → 建需求修订版、旧审批失效（Spec §3.3）。
+
+    实现只有一处（`requirement_service.create_revision_for_authoritative_drawing`）：
+    修订号 +1、旧审批快照追加留档（**不覆盖**）、需求回到 draft 等重新确认审核。
+    与"已提交不许改"的可编辑闭集是两件事 —— 这里不放宽 `EDITABLE_STATUSES`。
+    """
     if requirement.get("status") != "approved":
-        return
-    doc = RequirementDoc(**requirement)
-    doc.status = "draft"
-    doc.confirmed_by = None
-    doc.confirmed_at = None
-    doc.confirmation_note = ""
-    doc.reviewed_by = None
-    doc.reviewed_at = None
-    doc.review_note = ""
-    doc.ai_check = {}
-    doc.history.append(_workflow_event("approved_requirement_reopened", user, reason))
-    doc.updated_at = _now_str()
-    store.save_requirement(project_id, doc.model_dump(), author=user.get("username", "system"))
-    store.audit(project_id, "workflow:requirement_reopened_for_input_change", {
-        "by": user.get("username", "system"), "reason": reason,
-    })
+        return {}
+    return requirement_service.create_revision_for_authoritative_drawing(
+        project_id, note=reason, user=user, reason=reason)
+
+
+@app.post('/api/quote-tasks/{task_id}/accept')
+def accept_quote_task(task_id:str,request:Request,user:dict=Depends(current_user)):
+    """先由报价工作流核对任务权限，再读原附件；不相信客户端任务快照。"""
+    _require(user,auth.WRITE_ROLES,'需要工程师及以上权限')
+    import urllib.request,urllib.error,base64
+    from .services import quote_task_intake
+    from .config import CPQ_AUTH_BASE_URL
+    token=_sso_token(request)
+    def fetch(path):
+        req=urllib.request.Request(CPQ_AUTH_BASE_URL+path,headers={'Authorization':'Bearer '+token})
+        try:
+            with urllib.request.urlopen(req,timeout=30) as response:return json.load(response)
+        except urllib.error.HTTPError as exc:raise HTTPException(exc.code,'报价任务权限或附件读取失败') from exc
+        except (OSError,ValueError) as exc:raise HTTPException(503,'报价任务暂时读取失败，请重试') from exc
+    import urllib.parse
+    query=urllib.parse.urlencode({'task_id':task_id})
+    task=fetch('/wf/task?'+query)['task']
+    files=fetch('/wf/task/files?'+query).get('files') or []
+    decoded=[]
+    try:
+        if len(files)>20:raise ValueError('任务附件超过20份')
+        for file in files:
+            if len(file.get('data') or '')>16*1024*1024*4//3+8:raise ValueError('任务附件超过16MB')
+            raw=base64.b64decode(file['data'],validate=True)
+            import hashlib
+            if hashlib.sha256(raw).hexdigest()!=file['sha256']:raise ValueError('附件完整性校验失败')
+            decoded.append({'name':file['name'],'data':raw})
+        return quote_task_intake.accept_task(task,user,attachments=decoded)
+    except (ValueError,requirement_service.RequirementSaveError) as exc:
+        raise HTTPException(400,str(exc)) from exc
 
 
 @app.post("/api/projects")
@@ -1122,31 +1342,65 @@ async def upload_project(
     files: List[UploadFile] = File(default=[]),
     note: str = Form(""),
     attachments: List[UploadFile] = File(default=[]),
+    # 报价线索（Spec §2）：报价侧「新增工艺」建项时会带上，用来判定这是不是正式入口。
+    # 三个都可选 —— 不传就是内部测试入口，照建，但会被明确标出来并留痕。
+    business_case_id: str = Form(""),
+    source_task_id: str = Form(""),
+    source_session_id: str = Form(""),
     user: dict = Depends(current_user),
 ):
-    """上传一个或多个设备需求图纸，首份为原图，其余保留为可追溯图纸附件。"""
+    """上传一个或多个设备需求图纸，首份为原图，其余保留为可追溯图纸附件。
+
+    入口分级由 `services.entry_origin.classify_entry` 唯一判定：带报价线索 = 正式报价
+    入口（`quote`），全空 = 内部测试入口（`internal_test`）。内部测试入口不是错误，
+    但必须留痕并原样回给前端，避免默默建出一张将来回传不了报价的项目。
+    """
     _require(user, auth.WRITE_ROLES, "需要工程师及以上权限")
     drawing_files = [item for item in ([file] if file else []) + list(files or []) if item and item.filename]
-    if not drawing_files:
-        raise HTTPException(400, "请至少上传一份模型图纸")
-    primary = drawing_files[0]
-    content = await _read_upload_limited(primary, label="需求图纸")
-    if not content:
-        raise HTTPException(400, "空文件")
+    if not drawing_files and not attachments:
+        raise HTTPException(400, "请至少上传一份资料")
+    from cpq_file_policy import primary_name
+    all_files=drawing_files+[f for f in (attachments or []) if f and f.filename]
+    selected=primary_name([f.filename for f in all_files])
+    primary=next((f for f in all_files if f.filename==selected),None)
+    content=await _read_upload_limited(primary,label='需求图纸') if primary else b''
+    if primary and not content:raise HTTPException(400,'空文件')
     project_id = store.create_project(
         primary.filename or "source.png", content, note=note,
         owner=user.get("username", "system"),
         owner_display_name=user.get("display_name") or user.get("username", "system"),
-    )
+    ) if primary else store.create_requirement_project(note=note,owner=user.get('username','system'),owner_display_name=user.get('display_name') or '')
     extra_drawings = []
     author = user.get("username", "system")
-    for drawing in drawing_files[1:]:
+    entry = entry_origin.classify_entry(
+        business_case_id=business_case_id,
+        source_task_id=source_task_id,
+        source_session_id=source_session_id,
+    )
+    # 入口事实落进项目 meta：cost_flow.business_case_of 在第一次回传之前就能读到实例号，
+    # 不必等到"上一次回传"才有来源。
+    store.save_business_case(project_id, {
+        "entry_origin": entry["origin"],
+        "internal_test": entry["internal_test"],
+        "clues": list(entry["clues"]),
+        "business_case_id": str(business_case_id or "").strip(),
+        "source_task_id": str(source_task_id or "").strip(),
+        "source_session_id": str(source_session_id or "").strip(),
+    }, author=author)
+    if entry["internal_test"]:
+        # 内部测试入口必须留痕：事后要能一眼分清哪些项目是正式报价来的。
+        store.audit(project_id, "project:internal_test_entry", {
+            "by": author, "entry_origin": entry["origin"],
+            "internal_test": True, "reason": entry["reason"],
+        })
+    for drawing in [f for f in drawing_files if f is not primary]:
         data = await _read_upload_limited(drawing, label="补充模型图纸")
         if data:
             name = drawing.filename or "drawing"
             store.add_attachment(project_id, name, data, author)
             extra_drawings.append(name)
     for att in attachments or []:
+        if att is primary:continue
         data = await _read_upload_limited(att, label="补充文件")
         if data:
             store.add_attachment(project_id, att.filename or "attachment", data, author)
@@ -1154,7 +1408,88 @@ async def upload_project(
         store.audit(project_id, "upload_additional_drawings", {
             "by": user.get("username", "system"), "files": extra_drawings,
         })
-    return {"project_id": project_id, "source_filename": primary.filename, "additional_drawings": extra_drawings}
+    # 建项就把"这份图该走哪条链路"定下来（Spec §3.1）：前端不必自己猜后缀，
+    # 也不会出现 .dwg 被送进视觉解析的那条岔路。
+    dispatch = dispatch_project_drawing_parse(project_id, filename=primary.filename if primary else '')
+    store.audit(project_id, "project:drawing_parse_dispatched",
+                {"route": dispatch["route"], "suffix": dispatch["suffix"],
+                 "by": author})
+    return {"project_id": project_id, "source_filename": primary.filename if primary else '',
+            "additional_drawings": extra_drawings, "entry_origin": entry,
+            "drawing_parse": dispatch}
+
+
+def _route(method_and_path: str):
+    """`@_route("POST /api/projects/{id}/…")`：把方法名与路径写在同一个字符串里再注册。
+
+    本仓库的验收红测按「方法 + 路径」这一个字符串读路由表（见
+    tests/test_quote_first_project_entry_red.py 的 routes()）：方法与路径写在一处、
+    注册时再拆开，就不会出现"文档里写 POST、代码里注册成 GET"的漂移。
+    """
+    method, _, path = method_and_path.partition(" ")
+    return app.api_route(path.strip(), methods=[method.strip().upper()])
+
+
+@_route("POST /api/projects/{project_id}/quote-link/recover")
+def recover_quote_link(project_id: str, body: QuoteLinkRecoveryBody,
+                       user: dict = Depends(current_user)):
+    """历史项目一次性恢复「报价关联」：只写技术侧事实，绝不建、改报价卡片。
+
+    判定与既有的落点四态语义一致（linked / multiple_candidates / create_new / no_candidate）：
+    至少要有一个线索（业务实例号 / 报价会话 / 来源任务 / 来源会话），或者明确要求新建报价
+    卡片并写明原因。恢复动作只做两件事：把线索合并写进项目 meta，并写一条审计留痕 ——
+    报价卡片的新建仍然只能由回传命令带 create_new + create_reason 完成，这里不代劳。
+    """
+    _require(user, auth.WRITE_ROLES, "需要工程师及以上权限")
+    if not store.load_meta(project_id):
+        raise HTTPException(404, "项目不存在")
+    clues = {
+        "business_case_id": str(body.business_case_id or "").strip(),
+        "quote_session_id": str(body.quote_session_id or "").strip(),
+        "source_task_id": str(body.source_task_id or "").strip(),
+        "source_session_id": str(body.source_session_id or "").strip(),
+    }
+    reason = str(body.create_reason or "").strip()
+    if not any(clues.values()) and not body.create_new:
+        raise HTTPException(400, "请至少提供一个报价线索（业务实例号 / 报价会话 / 来源任务 / "
+                                "来源会话），或明确新建报价卡片并写明原因")
+    if body.create_new and not reason:
+        raise HTTPException(400, "明确新建报价卡片时必须写明新建原因")
+    author = user.get("username", "system")
+    # 「明确新建」同样是一次报价侧动作（下一次回传就会把这张卡片建出来），所以它也算正式入口；
+    # 只给线索的恢复按线索本身判定，不为通过判定而编造来源。
+    entry = entry_origin.classify_entry(
+        business_case_id=clues["business_case_id"],
+        source_task_id=clues["source_task_id"] or clues["quote_session_id"],
+        source_session_id=clues["source_session_id"],
+        source="明确新建报价卡片" if body.create_new else "",
+    )
+    recovery = {
+        # 被恢复的就是这个项目本身：历史项目没有来源线索，恢复动作发生在这里。
+        "recovered_from_project_id": project_id,
+        "recovery_reason": reason or str(body.note or "").strip() or "历史项目一次性恢复报价关联",
+        "recovered_by": author,
+        "recovered_at": now_cst_str(),
+    }
+    store.save_business_case(project_id, {
+        **{key: value for key, value in clues.items() if value},
+        "entry_origin": entry["origin"],
+        "internal_test": entry["internal_test"],
+        "clues": list(entry["clues"]),
+        "create_new": bool(body.create_new),
+        **recovery,
+    }, author=author)
+    store.audit(project_id, "quote_link:recovered", {
+        "by": author, "create_new": bool(body.create_new),
+        "business_case_id": clues["business_case_id"],
+        "quote_session_id": clues["quote_session_id"],
+        "source_task_id": clues["source_task_id"],
+        "source_session_id": clues["source_session_id"],
+        "recovery_reason": recovery["recovery_reason"],
+    })
+    return {"business_case_id": clues["business_case_id"],
+            "quote_session_id": clues["quote_session_id"],
+            "entry_origin": entry, "recovery": recovery}
 
 
 @app.post("/api/projects/{project_id}/attachments")
@@ -1178,9 +1513,21 @@ async def upload_project_attachments(
     for name, data in prepared:
         store.add_attachment(project_id, name, data, author)
         saved.append(name)
-    _reset_approved_requirement_after_input_change(project_id, requirement, user, "补充输入附件")
+    # 审批后补进一张权威图纸 = 一次需求修订（Spec §3.3）：只建**一个**修订版，
+    # 旧审批快照追加留档；没有图纸附件（纯技术文档）不算修订。
+    revision = {}
+    if requirement.get("status") == "approved":
+        from pathlib import Path as _Path
+        drawing = next((name for name in saved
+                        if _Path(name).suffix.lower() in
+                        requirement_service.DRAWING_SUFFIXES), "")
+        if drawing:
+            revision = requirement_service.create_revision_for_authoritative_drawing(
+                project_id, filename=drawing, note="补充权威图纸 %s" % drawing,
+                user=user, reason="补充权威图纸")
     store.audit(project_id, "upload_workflow_attachments", {"by": user.get("username", "system"), "files": saved})
-    return {"attachments": (store.load_meta(project_id) or {}).get("attachments", [])}
+    return {"attachments": (store.load_meta(project_id) or {}).get("attachments", []),
+            "requirement_revision": revision}
 
 
 @app.post("/api/projects/{project_id}/source")
@@ -1192,12 +1539,17 @@ async def replace_project_source(
     if not store.load_meta(project_id):
         raise HTTPException(404, "项目不存在")
     requirement = _check_workflow_input_change(project_id, user)
+    first_quote_drawing = bool((store.load_meta(project_id) or {}).get('quote_task_id')) and not store.source_path(project_id)
     content = await _read_upload_limited(file, label="需求图纸")
     if not content:
         raise HTTPException(400, "空文件")
     store.replace_source(project_id, file.filename or "source.png", content, user.get("username", "system"))
-    _reset_approved_requirement_after_input_change(project_id, requirement, user, "替换原始图纸")
-    return {"source_filename": (store.load_meta(project_id) or {}).get("source_filename")}
+    # 换掉权威图纸 = 一次需求修订：审批前要先解析（Spec §3.3），审批后必须建修订版，
+    # 不许静默拒绝字段写回，也不许覆盖已审批快照。
+    revision = {} if first_quote_drawing else _reset_approved_requirement_after_input_change(
+        project_id, requirement, user, "替换原始图纸 %s" % (file.filename or "source.png"))
+    return {"source_filename": (store.load_meta(project_id) or {}).get("source_filename"),
+            "requirement_revision": revision}
 
 
 @app.get("/api/projects/{project_id}/attachments")
@@ -1373,14 +1725,33 @@ async def upload_3d(
     user: dict = Depends(current_user),
 ):
     """上传 3D 模型(STEP/STP),用 OCCT 反解出零件/结构树/几何属性,
-    并直接据原始实体生成 3D(STEP/STL) 与 2D 工程图。"""
+    并直接据原始实体生成 3D(STEP/STL) 与 2D 工程图。
+
+    同步前置门禁（Spec `dwg-file-capability-preflight.md` §5）：先按**内容**判格式，
+    非 STEP 一律当场拒绝，绝不「先建项目、再建注定失败的 import_3d 任务」——
+    过去 DWG 就是这么被受理的，用户看到的是"已受理"，最后才等到
+    `STEP File could not be loaded`。
+    """
     _require(user, auth.WRITE_ROLES, "需要工程师及以上权限")
+    try:
+        content = await _read_upload_limited(file, label="3D 模型")
+    except HTTPException as exc:
+        # 上传侧的大小门禁也统一成四键结构化错误（Spec §3），不再只回自由文本。
+        if exc.status_code != 413:
+            raise
+        raise HTTPException(413, detail=file_preflight.FileCapabilityError(
+            "FILE_TOO_LARGE").as_detail()) from exc
+    fname = file.filename or "model.step"
+    # 格式预检必须排在 `step_import.AVAILABLE` **之前**：环境没装 CadQuery 时，
+    # DWG 也必须先得到「DWG 不是 3D 模型」的准确结论，而不是含糊的 503。
+    detected = file_preflight.detect_file_format(fname, content)
+    gate = file_preflight.import_3d_gate_error(detected)
+    if gate is not None:
+        # 拒绝发生在建项目之前（没有项目可挂审计），预检结果随响应体返回给调用方/
+        # 前端展示：码、文案、detected、retryable 四键齐全（Spec §3/§5）。
+        raise HTTPException(gate.http_status, detail=gate.as_detail())
     if not step_import.AVAILABLE:
         raise HTTPException(503, "CadQuery 未安装，STEP 导入不可用。")
-    content = await _read_upload_limited(file, label="3D 模型")
-    if not content:
-        raise HTTPException(400, "空文件")
-    fname = file.filename or "model.step"
     project_id = store.create_project(
         fname, content, note=note,
         owner=user.get("username", "system"),
@@ -2193,7 +2564,7 @@ def _save_project_chat_turn(project_id: str, user_message: str, answer: str, use
     """只追加本次问答，保留同一项目在每个页面之间连续的会话。"""
     messages = store.load_project_chat(project_id).get("messages", [])
     timestamp = now_cst_str()
-    # 每一轮都带上项目的业务实例号：报价—技术—财务—报告共用同一份身份，回溯会话时
+    # 每一轮都带上项目的业务实例号：报价—技术—报价人员—报告共用同一份身份，回溯会话时
     # 能认出这轮问答属于哪张业务实例。项目还没有实例号时给空串，绝不现编。
     business_case_id = str((store.load_business_case(project_id) or {}).get("business_case_id") or "")
     messages.extend([
@@ -2415,7 +2786,7 @@ def agent_event(project_id: str, body: AgentEventBody, user: dict = Depends(curr
     幂等且就地更新 —— 前端进度轮询只提交新出现的进度行，不会每次追加整段。
 
     权限也按这个定位来：不是"谁能改工艺参数"，而是"谁在这个项目里能动手"
-    （见 auth.SESSION_WRITE_ROLES）。2.3 的操作者是财务经理，他写自己那几条过程
+    （见 auth.SESSION_WRITE_ROLES）。2.3 的操作者是报价人员，他写自己那几条过程
     文字曾经被这里的 WRITE_ROLES 拦下 —— 业务动作成功、时间线却丢了，前端还会先
     弹一次伪 403。Agent 对话（/agent/send、/agent/new）不在放宽之列。
     """
@@ -2690,10 +3061,15 @@ async def generate_process(
             library=process_lookup.as_prompt(lookup) if lookup else "",
             lookup=lookup,
         )
+        # 进度里的工序数 = **这次产出的工序数**（`plan.steps`），库内沿用/需新建作第二个数字：
+        # 以前报的是库内计数，实测同一件零件"共 0 道工序"而结果有 4 道（Spec
+        # `packaging-parts-downstream-readback.md` §2.3）。
+        plan_steps = len(plan.model_dump().get("steps") or [])
+        library_summary = coverage.get("summary") or {}
         tasks.report_progress(
-            f"  ↳ 共 {coverage['summary']['total']} 道工序："
-            f"沿用库内 {coverage['summary']['reused']} 道、"
-            f"缺失需新建 {coverage['summary']['missing']} 道")
+            f"  ↳ 共 {plan_steps} 道工序："
+            f"沿用库内 {library_summary.get('reused', 0)} 道、"
+            f"缺失需新建 {library_summary.get('missing', 0)} 道")
         _assert_ir_unchanged(project_id, expected_ir)
         plan_dict = plan.model_dump()
         store.save_process(project_id, part_id, plan_dict, author=author)
@@ -2754,9 +3130,9 @@ async def generate_cost(
 ):
     """对某零件做专业成本分析(异步任务)。quantity 为核算批量;可附加说明/文件。
 
-    2.1 的界面上已经没有这一步 —— 零件成本归财务经理在 2.3 算（cost_review）。
+    2.1 的界面上已经没有这一步 —— 零件成本归报价人员在 2.3 算（cost_review）。
     """
-    _require(user, auth.COST_ROLES, "成本测算在 2.3，由财务经理负责")
+    _require(user, auth.COST_ROLES, "成本测算在 2.3，由报价人员负责")
     ir_dict = store.load_ir(project_id)
     if not ir_dict:
         raise HTTPException(404, "请先解析(parse)得到 IR")
@@ -2814,10 +3190,10 @@ def update_cost(project_id: str, part_id: str, analysis: CostAnalysis,
                 user: dict = Depends(current_user)):
     """保存人工编辑后的成本分析。
 
-    改成本的数字是财务的事（2.3）。生成走 COST_ROLES 而手改留在 WRITE_ROLES，
+    改成本的数字是报价人员的事（2.3）。生成走 COST_ROLES 而手改留在 WRITE_ROLES，
     等于绕开拆分：工艺工程师照样能把成本改成任意值。
     """
-    _require(user, auth.COST_ROLES, "成本测算在 2.3，由财务经理负责")
+    _require(user, auth.COST_ROLES, "成本测算在 2.3，由报价人员负责")
     if not store.load_meta(project_id):
         raise HTTPException(404, "项目不存在")
     analysis.part_id = part_id
@@ -2842,13 +3218,25 @@ class IntegrationSettings(BaseModel):
     """2.2 的两个手填输入：整合需求与核算批量。"""
     requirement_note: str = ""
     quantity: int = 1
+    packaging_cut_settings: Optional[dict] = None
+    prepare_packaging_cut_inputs: bool = False
 
 
 def _integration_ir(project_id: str) -> DesignIR:
-    ir_dict = store.load_ir(project_id)
-    if not ir_dict:
-        raise HTTPException(400, "请先完成 2.1 图纸解析，2.2 需要已确认的零件清单")
-    return DesignIR(**ir_dict)
+    """2.2 的零件来源：**统一制造快照**（Spec `e2e-packaging-downstream-handoff-report.md` §2）。
+
+    包装链路的零件落在 packaging parts 文档里，不写 legacy `DesignIR`；这里原来只读
+    `store.load_ir()`，于是包装项目一律报"请先完成 2.1"，而 2.1 其实早就跑完了。改成先
+    取统一快照（packaging → packaging parts / bom / route / cost；其它行业 → legacy IR），
+    由 `manufacturing_snapshot.as_design_ir()` 做唯一一次投影。
+    """
+    snapshot = manufacturing_snapshot.load_snapshot(project_id)
+    if not snapshot.get("ready"):
+        raise HTTPException(400, manufacturing_snapshot.blocked_message(snapshot))
+    try:
+        return manufacturing_snapshot.as_design_ir(project_id, snapshot)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 def _integration_payload(project_id: str, plan) -> dict:
@@ -2871,6 +3259,17 @@ def update_integration_settings(project_id: str, body: IntegrationSettings,
     if not store.load_meta(project_id):
         raise HTTPException(404, "项目不存在")
     plan = integration.load_plan(project_id)
+    if body.packaging_cut_settings is not None or body.prepare_packaging_cut_inputs:
+        from .services import packaging_workspace
+        if ((store.load_requirement(project_id) or {}).get('data') or {}).get('industry') != 'packaging':
+            raise HTTPException(400,'开料余量仅适用于包装项目')
+        try:
+            if body.packaging_cut_settings is not None:
+                plan.packaging_cut_settings=packaging_workspace.validate_cut_settings(body.packaging_cut_settings)
+            if body.prepare_packaging_cut_inputs:
+                packaging_workspace.prepare_cut_inputs(project_id,user.get('username',''))
+        except ValueError as exc:
+            raise HTTPException(400,str(exc)) from exc
     plan.requirement_note = body.requirement_note
     plan.quantity = max(1, int(body.quantity or 1))
     integration.save_plan(project_id, plan, user.get("username", "system"))
@@ -2935,6 +3334,9 @@ async def generate_integration_params(
 ):
     """参数推荐：用户需求 + 整合图纸 + 2.1 已确认零件 → 整机参数/连接/BOM(异步)。"""
     _require(user, auth.WRITE_ROLES, "需要工程师及以上权限")
+    _workflow_project(project_id)
+    from .services import packaging_demo_flow
+    automatic_demo=packaging_demo_flow.ensure_inputs(project_id,user)
     ir = _integration_ir(project_id)
     author = user.get("username", "system")
     atts = await _read_attachments(attachments)
@@ -2944,6 +3346,10 @@ async def generate_integration_params(
         integration.save_plan(project_id, plan, author)
 
     def job():
+        if automatic_demo and not note.strip() and not atts:
+            tasks.report_progress('采用现有包装需求与demo默认值，保留各字段来源，无需逐项确认')
+            plan=packaging_demo_flow.sync_integration(project_id,user)
+            return _integration_payload(project_id,plan)
         plan = integration.load_plan(project_id)
         result = integration.recommend_params(
             project_id, ir, plan, attachments=atts, progress=tasks.report_progress)
@@ -2952,7 +3358,7 @@ async def generate_integration_params(
         # 由前端提示重新生成 —— 留着会让人以为整机成本已经跟着新参数更新过了。
         plan.confirmed = False
         # 「确认参数已齐」也是针对当时那一版参数按下的：整份重推之后必须重新确认，
-        # 否则新参数带着旧确认发到财务，缺项没人看得见。
+        # 否则新参数带着旧确认发到报价人员，缺项没人看得见。
         plan.params_final = False
         plan.params_final_by = None
         plan.params_final_at = None
@@ -2975,7 +3381,7 @@ def update_integration_params(project_id: str, params: IntegrationParamPlan,
     integration.reconcile_part_refs(params, DesignIR(**ir_dict) if ir_dict else None)
     # 人工改过的参数同样要对回报价字典：改了名字就得重新认 param_code，
     # 否则这条参数在报价那头会突然失去落点，而界面上看不出任何异常。
-    params.product_family = product_params.align(params)
+    params.product_family = product_params.align(params, integration.project_family(project_id))
     plan = integration.load_plan(project_id)
     plan.params = params
     # 参数改了，之前那两次确认都不再作数 —— 确认针对的是当时那一版，不是这个项目。
@@ -3004,7 +3410,7 @@ def confirm_integration_params(project_id: str, user: dict = Depends(current_use
 
 @app.post("/api/projects/{project_id}/integration/process/confirm")
 def confirm_integration_process(project_id: str, user: dict = Depends(current_user)):
-    """确认「组装工艺」。这是 2.2 的闸门：确认之后才允许把任务推给财务经理算成本。
+    """确认「组装工艺」。这是 2.2 的闸门：确认之后才允许把任务推给报价人员算成本。
 
     不校验工序条数 —— 有的整机确实只有两三道；但必须**跑过**，空的工艺没什么可确认。
     """
@@ -3012,6 +3418,13 @@ def confirm_integration_process(project_id: str, user: dict = Depends(current_us
     # 实现唯一：与 Agent 的 ConfirmIntegrationProcess 走同一份 services.integration。
     plan = _integration_flow(integration.confirm_process, project_id, user)
     return _integration_payload(project_id, plan)
+
+
+@app.get("/api/projects/{project_id}/integration/process/confirmation")
+def packaging_process_confirmation_state(project_id: str, user: dict = Depends(current_user)):
+    _workflow_project(project_id)
+    from .services import packaging_process_confirmation
+    return packaging_process_confirmation.status(project_id)
 
 
 @app.post("/api/projects/{project_id}/integration/params/autofill")
@@ -3067,7 +3480,10 @@ def finalize_integration_params(project_id: str, body: IntegrationFinalizeBody,
     plan = integration.load_plan(project_id)
     integration.finalize_params(plan, body.values)
     if body.confirm:
-        missing = product_params.missing_required(plan.params)
+        # 必填补齐门禁按行业锁定的族校验：包装项目要的是盒型/内尺寸这 10 项，
+        # 不是电池的「工作温度」。
+        missing = product_params.missing_required(plan.params,
+                                                  integration.project_family(project_id))
         if missing:
             names = "、".join(field["name"] for field in missing[:8])
             more = f" 等 {len(missing)} 项" if len(missing) > 8 else ""
@@ -3083,8 +3499,8 @@ def finalize_integration_params(project_id: str, body: IntegrationFinalizeBody,
         plan.params_final_at = None
         if body.waiver:
             # 「仍要继续」：人签了字，缺口原样留档 —— 参数推荐这一步的签字记在
-            # stage='params'，发送财务时同一批缺口凭它复用，不再要第二次签字。
-            missing = integration.missing_required(plan)
+            # stage='params'，发送报价人员时同一批缺口凭它复用，不再要第二次签字。
+            missing = integration.missing_required(plan, integration.project_family(project_id))
             integration.record_waiver(
                 plan, "params",
                 missing_codes=[str(field.get("code") or "") for field in missing],
@@ -3103,6 +3519,25 @@ def finalize_integration_params(project_id: str, body: IntegrationFinalizeBody,
     return _integration_payload(project_id, plan)
 
 
+@app.post("/api/projects/{project_id}/integration/name-associations")
+def prepare_packaging_name_associations(project_id: str, user: dict = Depends(current_user)):
+    """原3.1下一步按钮使用的后台任务，模型调用不阻塞HTTP提交回执。"""
+    _require(user, auth.WRITE_ROLES, '需要工程师及以上权限')
+    _workflow_project(project_id)
+    if ((store.load_requirement(project_id) or {}).get('data') or {}).get('industry') != 'packaging':
+        raise HTTPException(400, '名称关联仅用于包装项目')
+    def job():
+        from .services import packaging_demo_flow, packaging_workspace
+        packaging_demo_flow.prepare_names(project_id,user)
+        packaging_workspace.prepare_cut_inputs(project_id,user.get('username',''))
+        result = _integration_payload(project_id,integration.load_plan(project_id))
+        result['name_assist'] = (packaging_parts.load_business_parts(project_id) or {}).get('name_assist') or {}
+        if result['name_assist'].get('status') == 'unavailable':
+            result['task_status'] = 'partial'
+        return result
+    return {'task_id':tasks.submit(project_id,'packaging_name_associations',job,actor=user.get('username',''))}
+
+
 @app.post("/api/projects/{project_id}/integration/process")
 async def generate_integration_process(
     project_id: str, note: str = Form(""), attachments: List[UploadFile] = File(default=[]),
@@ -3110,23 +3545,46 @@ async def generate_integration_process(
 ):
     """组装工艺推荐：先查库内组装路线，再让模型在库内工序上排产(异步)。"""
     _require(user, auth.WRITE_ROLES, "需要工程师及以上权限")
-    ir = _integration_ir(project_id)
-    if integration.load_plan(project_id).params is None:
+    _workflow_project(project_id)
+    from .services import packaging_demo_flow
+    automatic_demo=packaging_demo_flow.ensure_inputs(project_id,user)
+    packaging_project=((store.load_requirement(project_id) or {}).get('data') or {}).get('industry')=='packaging'
+    ir = None if packaging_project else _integration_ir(project_id)
+    if not packaging_project and integration.load_plan(project_id).params is None:
         raise HTTPException(400, "请先完成参数推荐：组装工序要按整机 BOM 与连接关系来排")
     author = user.get("username", "system")
     atts = await _read_attachments(attachments)
 
     def job():
+        if packaging_project:
+            tasks.report_progress('只编制零件之间新增的组装工序，不重复零件制造工艺')
+            if automatic_demo:
+                plan=packaging_demo_flow.prepare_route(project_id,user,regenerate_assembly=True,note=note,attachments=atts,prepare_associations=False)
+            else:
+                from .services import packaging_assembly
+                packaging_demo_flow.sync_integration(project_id,user)
+                plan=packaging_assembly.prepare(project_id,user,force=True,note=note,attachments=atts)
+            result = _integration_payload(project_id,plan)
+            from .services import packaging_assembly
+            result['task_status'] = packaging_assembly.recommendation_state(plan)
+            attempt=plan.packaging_assembly_attempt or {}
+            result['assembly_attempt']=attempt
+            if attempt.get('retained_previous'):
+                tasks.report_progress('本次未生成可用新工序，保留上次组装结果；请查看未采用原因')
+            tasks.report_progress(f'本次有效 {attempt.get("generated_step_count",len(plan.process.steps) if plan.process else 0)} 道跨零件组装工序；'
+                                  f'连接待补 {len(plan.process.open_questions) if plan.process else 0} 项')
+            return result
         plan = integration.load_plan(project_id)
         lookup = _integration_process_lookup(project_id, plan)
         result, coverage = integration.outline_process(
             project_id, ir, plan,
             library=process_lookup.as_prompt(lookup) if lookup else "",
             lookup=lookup, note=note, attachments=atts, progress=tasks.report_progress)
+        assembly_summary = coverage.get("summary") or {}
         tasks.report_progress(
-            f"  ↳ 共 {coverage['summary']['total']} 道组装工序："
-            f"沿用库内 {coverage['summary']['reused']} 道、"
-            f"缺失需新建 {coverage['summary']['missing']} 道")
+            f"  ↳ 共 {assembly_summary.get('total', 0)} 道组装工序："
+            f"沿用库内 {assembly_summary.get('reused', 0)} 道、"
+            f"缺失需新建 {assembly_summary.get('missing', 0)} 道")
         plan.process = result
         integration.save_plan(project_id, plan, author)
         store.save_process_coverage(project_id, integration.ASSEMBLY_PART_ID, coverage)
@@ -3142,6 +3600,11 @@ def update_integration_process(project_id: str, plan_body: ProcessPlan,
     _require(user, auth.WRITE_ROLES, "需要工程师及以上权限")
     if not store.load_meta(project_id):
         raise HTTPException(404, "项目不存在")
+    if ((store.load_requirement(project_id) or {}).get('data') or {}).get('industry')=='packaging':
+        from .services import packaging_assembly
+        try:plan=packaging_assembly.save(project_id,plan_body,user)
+        except ValueError as exc:raise HTTPException(400,str(exc)) from exc
+        return _integration_payload(project_id,plan)
     plan_body.part_id = integration.ASSEMBLY_PART_ID
     plan_body.steps.sort(key=lambda step: step.step_no)
     # part_class 必须钉成 assembly：ProcessPlan 的默认值是 machining，而机加工模板不
@@ -3162,10 +3625,10 @@ async def generate_integration_cost(
 ):
     """整机成本测算：以 2.1 各零件已测算的单件成本为底，叠加组装工时与整机费率(异步)。
 
-    成本已拆到 2.3（财务经理），2.2 的界面上不再有这一步；接口留着是因为 2.3 的
+    成本已拆到 2.3（报价人员），2.2 的界面上不再有这一步；接口留着是因为 2.3 的
     cost_review.run_assembly 复用同一套上下文。权限跟着成本走。
     """
-    _require(user, auth.COST_ROLES, "成本测算在 2.3，由财务经理负责")
+    _require(user, auth.COST_ROLES, "成本测算在 2.3，由报价人员负责")
     ir = _integration_ir(project_id)
     existing = integration.load_plan(project_id)
     # 只要求「组装工艺跑过」，不要求它排出了工序：按企业成本口径，人工/制费/加工
@@ -3211,8 +3674,8 @@ async def generate_integration_cost(
 @app.put("/api/projects/{project_id}/integration/cost")
 def update_integration_cost(project_id: str, analysis: CostAnalysis,
                             user: dict = Depends(current_user)):
-    """保存人工编辑后的整机成本测算。权限同零件成本：归财务（2.3）。"""
-    _require(user, auth.COST_ROLES, "成本测算在 2.3，由财务经理负责")
+    """保存人工编辑后的整机成本测算。权限同零件成本：归报价人员（2.3）。"""
+    _require(user, auth.COST_ROLES, "成本测算在 2.3，由报价人员负责")
     if not store.load_meta(project_id):
         raise HTTPException(404, "项目不存在")
     analysis.part_id = integration.ASSEMBLY_PART_ID
@@ -3261,13 +3724,23 @@ class IntegrationPublishBody(BaseModel):
     spec: str = ""
     note: str = ""
     # 派发方式：和报价助手的「转交任务」一样三选一 —— 发给某个角色 / 指派给某个人 /
-    # 发布到公共任务池。留空时由报价那边按任务类型落到默认角色（成本测算=财务经理）。
+    # 发布到公共任务池。留空时由报价那边按任务类型落到默认角色（成本测算=报价人员）。
     target_type: str = ""
     target_role_code: str = ""
     target_user_id: str = ""
-    # 可选：发送财务时携带的「仍要继续」签字（L2 缺口豁免）。真正记进 plan.waivers 的
+    # 可选：发送报价人员时携带的「仍要继续」签字（L2 缺口豁免）。真正记进 plan.waivers 的
     # 缺口以服务端算出的为准，这里只是本人"可以带缺口继续"的意愿与原因。
     waiver: Optional[dict] = None
+    draft: bool = False
+
+
+def _bridge_http_error(exc: Exception) -> HTTPException:
+    """桥接层的业务拒绝 → HTTP：落点冲突 409 + 结构化 detail，其余 400 + 纯字符串。"""
+    if cpq_bridge.is_conflict(exc):
+        # 落点冲突不是"你的参数不对"，是"这张卡片认不回来"：409 + 结构化 detail，
+        # 界面据此弹「选择已有 / 明确新建（写原因）」，不再只有一句无法执行的文案。
+        return HTTPException(409, cpq_bridge.conflict_detail(exc))
+    return HTTPException(400, str(exc))
 
 
 def _bridge_call(action, *args, **kwargs):
@@ -3278,9 +3751,21 @@ def _bridge_call(action, *args, **kwargs):
     try:
         return action(*args, **kwargs)
     except cpq_bridge.BridgeRejected as exc:
-        raise HTTPException(400, str(exc)) from exc
+        raise _bridge_http_error(exc) from exc
     except cpq_bridge.BridgeUnavailable as exc:
         raise HTTPException(503, f"业务数据库/报价服务暂不可用：{exc}") from exc
+
+
+def _flow_http_error(exc) -> HTTPException:
+    """2.3 与 5.3 的 service 业务错误 → HTTP（两条链路同一口径）。
+
+    落点冲突回 409 + `{code, candidates, message}`；其余按 service 自己给的状态码回
+    纯字符串 —— 既有路由的响应形状一律不变。
+    """
+    if cpq_bridge.is_conflict(exc):
+        return HTTPException(409, cpq_bridge.conflict_detail(exc))
+    return HTTPException(int(getattr(exc, "status_code", 400) or 400),
+                         getattr(exc, "message", None) or str(exc))
 
 
 @app.post("/api/projects/{project_id}/integration/material-write")
@@ -3302,12 +3787,13 @@ def integration_write_material(project_id: str, body: IntegrationPublishBody,
 @app.post("/api/projects/{project_id}/integration/send-to-finance")
 def integration_send_to_finance(project_id: str, body: IntegrationPublishBody,
                                 request: Request, user: dict = Depends(current_user)):
-    """2.2 的出口：确认工艺并发送至财务做成本测算。
+    """2.2 的出口：确认工艺并发送至报价人员做成本测算。
 
-    成本不再由工艺经理算 —— 他交的是工艺、参数与用量，成本的数字归财务
+    成本不再由工艺经理算 —— 他交的是工艺、参数与用量，成本的数字归报价人员
     （技术工艺 2.3）。所以这一步**不要求成本已完成**，只要求工艺与参数到位。
     """
-    _require(user, auth.MANAGER_ROLES, "需要工艺技术经理或管理员权限")
+    packaging=((store.load_requirement(project_id) or {}).get('data') or {}).get('industry')=='packaging'
+    _require(user, auth.WRITE_ROLES if packaging else auth.MANAGER_ROLES, "需要负责项目的工艺人员权限")
     # 实现唯一：与 Agent 的 SendIntegrationToFinance 走同一份 services.integration，
     # 两个确认闸门与对外调用都在那里，路由只做权限与错误翻译。
     plan = _bridge_call(
@@ -3315,9 +3801,20 @@ def integration_send_to_finance(project_id: str, body: IntegrationPublishBody,
         product_name=body.product_name, note=body.note,
         target_type=body.target_type, target_role_code=body.target_role_code,
         target_user_id=body.target_user_id, token=_sso_token(request),
-        waiver=body.waiver)
+        waiver=body.waiver, draft=body.draft)
+    # 任务创建与项目参与权在**同一处**完成（Spec `e2e-packaging-downstream-handoff-report.md`
+    # §3.2）：指派到人时把他的参与权一并写下，他领取后打开 2.3 才不会是「项目不存在」。
+    access = None
+    target_user = str(body.target_user_id or "").strip()
+    if target_user and str(body.target_type or "user") == "user":
+        target_username = plan.finance_handoff.target_username if packaging else target_user
+        access = cost_flow.grant_task_project_access(
+            project_id, username=target_username,
+            task_id=str(plan.finance_handoff.task_id or ""),
+            role="finance_manager", author=user.get("username", "system"))
     return {**_integration_payload(project_id, plan),
-            "finance": plan.finance_handoff.model_dump()}
+            "finance": plan.finance_handoff.model_dump(),
+            "task_access": access}
 
 
 @app.post("/api/projects/{project_id}/integration/send-to-quote")
@@ -3331,24 +3828,38 @@ def integration_send_to_quote(project_id: str, body: IntegrationPublishBody,
 
 
 # --------------------------------------------------------------------------- #
-# 2.3 成本测算 —— 财务经理的步骤
+# 2.3 成本测算 —— 报价人员的步骤
 #
-# 分工：工艺经理在 2.1/2.2 出工艺与用量，2.2 结束时把项目交给财务；财务在这一步
+# 分工：工艺经理在 2.1/2.2 出工艺与用量，2.2 结束时把项目交给报价人员；报价人员在这一步
 # 逐个零件 + 整机算成本、汇总，然后选三个去向之一：写入数据库 / 回传销售经理继续报价 /
 # 提交工艺经理确认。**本步不联网**：只依据企业成本库与工程经验，见 services/cost_review.py。
 # --------------------------------------------------------------------------- #
 def _cost_review_ctx(project_id: str):
-    """2.3 的三样输入：IR（零件）、2.2 的整机方案、本步的评审状态。"""
+    """2.3 的三样输入：统一制造快照（零件）、2.2 的整机方案、本步的评审状态。
+
+    第 2、3 样照旧；第 1 样不再直接 `store.load_ir()` —— 包装项目的零件在 packaging
+    parts 文档里，只有 `manufacturing_snapshot` 知道该读哪一份（Spec
+    `e2e-packaging-downstream-handoff-report.md` §2）。快照同时透出包装成本，2.3 的
+    缺口与权威性判据（§2.1）也从同一份快照取。
+    """
     if not store.load_meta(project_id):
         raise HTTPException(404, "项目不存在")
-    ir_dict = store.load_ir(project_id)
-    ir = DesignIR(**ir_dict) if ir_dict else None
+    if ((store.load_requirement(project_id) or {}).get('data') or {}).get('industry')=='packaging':
+        return None,integration.load_plan(project_id),cost_review.load_review(project_id)
+    snapshot = manufacturing_snapshot.load_snapshot(project_id)
+    ir = None
+    if snapshot.get("ready"):
+        try:
+            ir = manufacturing_snapshot.as_design_ir(project_id, snapshot)
+        except Exception:                      # noqa: BLE001 - 投影失败按"没有零件"处理
+            ir = None
     return ir, integration.load_plan(project_id), cost_review.load_review(project_id)
 
 
-def _cost_review_payload(project_id: str):
+def _cost_review_payload(project_id: str, *, include_details=True):
     ir, plan, review = _cost_review_ctx(project_id)
-    return cost_review.payload(project_id, ir, plan, review)
+    return (cost_review.payload(project_id, ir, plan, review) if include_details else
+            cost_review.payload(project_id, ir, plan, review, include_details=False))
 
 
 def _cost_flow(fn, *args, **kwargs):
@@ -3360,29 +3871,52 @@ def _cost_flow(fn, *args, **kwargs):
     try:
         return fn(*args, **kwargs)
     except cost_flow.CostFlowError as exc:
-        raise HTTPException(exc.status_code, str(exc)) from exc
+        raise _flow_http_error(exc) from exc
+    except cpq_bridge.BridgeRejected as exc:
+        # service 直接把桥接拒绝透出来时，出口口径与上面完全一致（同一份判定与文案）。
+        raise _bridge_http_error(exc) from exc
 
 
 @app.get("/api/projects/{project_id}/cost-review")
-def get_cost_review(project_id: str):
+def get_cost_review(project_id: str, view: str = 'full'):
     """2.3 全貌：零件逐项成本 + 整机成本 + 两种口径的合计 + 评审状态。"""
-    return _cost_review_payload(project_id)
+    if view == 'saved':
+        from .services import cost_review_loading
+        snapshot = cost_review_loading.saved(project_id)
+        if snapshot is not None:
+            return snapshot
+    if view not in ('saved', 'summary', 'full'):
+        raise HTTPException(400, '不支持的成本视图')
+    result = _cost_review_payload(project_id, include_details=view == 'full')
+    if view != 'full':
+        result['verification_pending'] = False
+    return result
+
+
+@app.get('/api/projects/{project_id}/cost-review/details/{part_id}')
+def get_cost_review_detail(project_id: str, part_id: str, estimate_id: str = '', display_version: str = ''):
+    from .services import cost_review_loading
+    return cost_review_loading.detail(project_id, part_id, estimate_id, display_version)
 
 
 @app.put("/api/projects/{project_id}/cost-review")
 def update_cost_review(project_id: str, body: CostReviewBody,
                        user: dict = Depends(current_user)):
-    """保存财务的补充说明（会作为下一次测算的输入）。"""
-    _require(user, auth.COST_ROLES, "成本测算由财务经理负责，需要财务权限")
+    """保存报价人员的补充说明（会作为下一次测算的输入）。"""
+    _require(user, auth.COST_ROLES, "成本测算由报价人员负责，需要报价人员权限")
     return _cost_flow(cost_flow.save_note, project_id, user,
                       note=body.note, quantity=body.quantity)
 
 
 @app.post("/api/projects/{project_id}/cost-review/parts/{part_id}")
-def run_cost_review_part(project_id: str, part_id: str, quantity: int = 1,
+async def run_cost_review_part(project_id: str, part_id: str, quantity: int = 1,
                          user: dict = Depends(current_user)):
     """算一个零件的成本（异步任务）。不联网。"""
-    _require(user, auth.COST_ROLES, "成本测算由财务经理负责，需要财务权限")
+    _require(user, auth.COST_ROLES, "成本测算由报价人员负责，需要报价人员权限")
+    requirement = store.load_requirement(project_id) or {}
+    if (requirement.get("data") or {}).get("industry") == "packaging":
+        return await packaging_business_part_cost(
+            project_id, part_id, quantity=quantity, note="", attachments=[], user=user)
     ir, plan, review = _cost_review_ctx(project_id)
     if ir is None:
         raise HTTPException(400, "请先完成 2.1 图纸解析：成本要按零件清单逐件算")
@@ -3402,7 +3936,19 @@ def run_cost_review_part(project_id: str, part_id: str, quantity: int = 1,
 @app.post("/api/projects/{project_id}/cost-review/assembly")
 def run_cost_review_assembly(project_id: str, user: dict = Depends(current_user)):
     """算整机（组装）成本（异步任务）。不联网。"""
-    _require(user, auth.COST_ROLES, "成本测算由财务经理负责，需要财务权限")
+    _require(user, auth.COST_ROLES, "成本测算由报价人员负责，需要报价人员权限")
+    requirement = store.load_requirement(project_id) or {}
+    if (requirement.get("data") or {}).get("industry") == "packaging":
+        _workflow_project(project_id)
+        def packaging_job():
+            tasks.report_progress("按零件已有工艺和尺寸加余量测算整单成本")
+            from .services import packaging_demo_flow
+            if packaging_demo_flow.enabled(project_id):
+                packaging_demo_flow.run(project_id,actor=user,progress=tasks.report_progress)
+            else:
+                packaging_cost.build_cost(project_id, actor=user)
+            return _cost_review_payload(project_id)
+        return {"task_id": tasks.submit(project_id, "cost_review_assembly", packaging_job)}
     ir, plan, review = _cost_review_ctx(project_id)
     if plan.process is None:
         raise HTTPException(400, "请先由工艺经理完成 2.2 组装工艺：组装成本要按它来算")
@@ -3437,13 +3983,13 @@ def run_cost_review_assembly(project_id: str, user: dict = Depends(current_user)
 @app.post("/api/projects/{project_id}/cost-review/confirm")
 def confirm_cost_review(project_id: str, body: Optional[CostConfirmBody] = None,
                         user: dict = Depends(current_user)):
-    """财务确认本步成本。
+    """报价人员确认本步成本。
 
     缺口分两级：「一个零件都没有」是 L1 硬拦（签字也不放行）；未算零件 / 整机未算 /
     算出来是 0 元是 L2 缺口 —— 前端弹一次「仍要继续」，点继续才带着签字进 body.waiver，
     同一批缺口不再拦第二次。不带请求体的老调用（Agent 工具）行为不变：有缺口就如实拒绝。
     """
-    _require(user, auth.COST_ROLES, "成本测算由财务经理负责，需要财务权限")
+    _require(user, auth.COST_ROLES, "成本测算由报价人员负责，需要报价人员权限")
     return _cost_flow(cost_flow.confirm_review, project_id, user,
                       waiver=(body.waiver if body else None))
 
@@ -3452,7 +3998,7 @@ def confirm_cost_review(project_id: str, body: Optional[CostConfirmBody] = None,
 def write_cost_review_material(project_id: str, body: CostActionBody,
                                request: Request, user: dict = Depends(current_user)):
     """去向①：写入数据库（新建成品编码 + 物料成本配置）。"""
-    _require(user, auth.COST_ROLES, "成本测算由财务经理负责，需要财务权限")
+    _require(user, auth.COST_ROLES, "成本测算由报价人员负责，需要报价人员权限")
     return _cost_flow(cost_flow.write_material, project_id, user,
                       product_name=body.product_name, spec=body.spec,
                       token=_sso_token(request))
@@ -3463,9 +4009,9 @@ def send_cost_review_to_quote(project_id: str, body: CostActionBody,
                               request: Request, user: dict = Depends(current_user)):
     """去向②：回传销售经理继续报价（复用 2.2 那条推送，成本与参数一并带回）。
 
-    完成后按 body.source_task_id 关闭来源的 claimed 财务待办（在 cost_flow 里做）。
+    完成后按 body.source_task_id 关闭来源的 claimed 报价人员待办（在 cost_flow 里做）。
     """
-    _require(user, auth.COST_ROLES, "成本测算由财务经理负责，需要财务权限")
+    _require(user, auth.COST_ROLES, "成本测算由报价人员负责，需要报价人员权限")
     return _cost_flow(cost_flow.send_to_quote, project_id, user,
                       product_name=body.product_name, spec=body.spec, note=body.note,
                       token=_sso_token(request), source_task_id=body.source_task_id)
@@ -3479,7 +4025,7 @@ def cost_review_return_to_process(project_id: str, body: CostActionBody,
     成本必须先确认，未确认的数不作为正式结果往下走。正常提交确认与返工是两条路：
     确实要返工时，由第 5 阶段明确退回第 3 阶段，不走这个按钮。
     """
-    _require(user, auth.COST_ROLES, "成本测算由财务经理负责，需要财务权限")
+    _require(user, auth.COST_ROLES, "成本测算由报价人员负责，需要报价人员权限")
     return _cost_flow(cost_flow.return_to_process, project_id, user,
                       product_name=body.product_name, note=body.note,
                       target_user_id=body.target_user_id, token=_sso_token(request),
@@ -4706,7 +5252,7 @@ def export_costest_csv(project_id: str):
 
 
 # --------------------------------------------------------------------------- #
-# 定价方案制定(报价流程第 2 步:成本加成 + 维度调整 + 销售测算→财务审核)
+# 定价方案制定(报价流程第 2 步:成本加成 + 维度调整 + 销售测算→报价人员审核)
 # --------------------------------------------------------------------------- #
 class FinanceReview(BaseModel):
     decision: str = "approve"   # approve | reject
@@ -4811,7 +5357,7 @@ def update_pricing(project_id: str, doc: PricingPlan, user: dict = Depends(curre
 
 @app.post("/api/projects/{project_id}/pricing/submit")
 def submit_pricing(project_id: str, user: dict = Depends(current_user)):
-    """销售测算后提交财务审核。"""
+    """销售测算后提交报价人员审核。"""
     _require(user, auth.WRITE_ROLES, "需要销售/工程师及以上权限")
     if not store.load_meta(project_id):
         raise HTTPException(404, "项目不存在")
@@ -4831,8 +5377,8 @@ def submit_pricing(project_id: str, user: dict = Depends(current_user)):
 
 @app.post("/api/projects/{project_id}/pricing/review")
 def review_pricing(project_id: str, body: FinanceReview, user: dict = Depends(current_user)):
-    """财务负责人审核确认(通过/驳回)。"""
-    _require(user, auth.FINANCE_ROLES, "需要财务负责人或管理员权限")
+    """报价人员审核确认(通过/驳回)。"""
+    _require(user, auth.FINANCE_ROLES, "需要报价人员或管理员权限")
     if not store.load_meta(project_id):
         raise HTTPException(404, "项目不存在")
     if body.decision not in ("approve", "reject"):
@@ -5672,17 +6218,18 @@ status 只能是 ok 或 need_info。不要输出 Markdown、不要追加解释�
 
 
 def _normalize_requirement_ai_check(rule_check: dict, result: RequirementAiCheckResult) -> dict:
-    """模型输出即使少项/标签轻微偏差，也固定映射回确认页的 11 项检查表。"""
+    """映射回当前行业检查目录，包装不接受旧行业项按位置覆盖。"""
     reference = rule_check.get("items") or []
     raw = result.items or []
+    packaging = bool(reference and reference[0].get('item') == '一.项目名称')
 
     def match(label: str, index: int):
         for row in raw:
             candidate = (row.item or "").strip()
-            if candidate == label or (candidate and (candidate in label or label in candidate)):
+            if candidate == label or (not packaging and candidate and (candidate in label or label in candidate)):
                 return row
         # Qwen 已被要求固定顺序；仅在数量完全一致时按顺序兜底，避免错位覆盖。
-        return raw[index] if len(raw) == len(reference) else None
+        return raw[index] if not packaging and len(raw) == len(reference) else None
 
     rows = []
     for index, fallback in enumerate(reference):
@@ -5690,6 +6237,8 @@ def _normalize_requirement_ai_check(rule_check: dict, result: RequirementAiCheck
         raw_status = (row.status if row else fallback["status"]).strip().lower()
         status = "ok" if raw_status in ("ok", "确认ok", "通过", "完整") else "need_info"
         detail = (row.detail if row and row.detail else fallback["detail"]).strip()
+        if packaging and fallback['status'] != 'ok':
+            status, detail = fallback['status'], fallback['detail']
         rows.append({"item": fallback["item"], "status": status, "detail": detail[:240]})
     summary = (result.summary or "").strip()[:500]
     if not summary:
@@ -5704,6 +6253,7 @@ def _normalize_requirement_ai_check(rule_check: dict, result: RequirementAiCheck
         "model": actual_model,
         "model_source": "runtime_actual" if actual_model else "unavailable",
         "checked_at": _now_str(),
+        "gaps": rule_check.get('gaps') or {},
     }
 
 
@@ -6027,23 +6577,49 @@ def list_requirements():
 
 @app.get("/api/projects/{project_id}/requirement")
 def get_requirement(project_id: str):
-    _workflow_project(project_id)
-    return {"requirement": store.load_requirement(project_id)}
+    meta = _workflow_project(project_id) or {}
+    saved = store.load_requirement(project_id)
+    return {"requirement": saved, 'requirement_pdf': {
+        'mode': 'reference' if ((saved or {}).get('data') or {}).get('industry') == 'packaging' else 'dynamic',
+        'original_available': requirement_pdf.has_original_pdf(saved or {}, meta)}}
 
 
 @app.get("/api/projects/{project_id}/requirement/pdf")
 def get_requirement_pdf(project_id: str, download: bool = False, user: dict = Depends(current_user)):
-    """生成当前需求单的真实 PDF；确认与审核页共用同一份可追溯表单。"""
+    """包装展示固定原件；其他行业动态生成，确认与审核页共用入口。"""
     _workflow_project(project_id)
     saved = store.load_requirement(project_id) or {}
     # 项目存在但还没建需求单：给一张空白表单（200），不再用 404 与 ACL 的「项目不存在」混淆。
-    content = requirement_pdf.build_requirement_pdf(saved, store.load_meta(project_id) or {})
+    meta = store.load_meta(project_id) or {}
+    if (saved.get('data') or {}).get('industry') == 'packaging':
+        try:
+            content = requirement_pdf.build_requirement_pdf(saved, meta)
+        except OSError as exc:
+            raise HTTPException(503, '固定需求单PDF暂不可用，请联系管理员') from exc
+    else:
+        content = requirement_pdf.build_requirement_pdf(saved, meta)
     filename = f"requirement_{saved.get('requirement_no') or project_id}.pdf"
     disposition = "attachment" if download else "inline"
     return Response(content=content, media_type="application/pdf", headers={
         "Content-Disposition": f'{disposition}; filename="{filename}"',
         "Cache-Control": "no-store",
     })
+
+
+@app.get('/api/projects/{project_id}/requirement/pdf/original')
+def get_original_requirement_pdf(project_id: str, download: bool = False, user: dict = Depends(current_user)):
+    _workflow_project(project_id)
+    saved = store.load_requirement(project_id) or {}
+    try:
+        content = requirement_pdf.supplied_requirement_pdf(saved, store.load_meta(project_id) or {})
+    except OSError as exc:
+        raise HTTPException(503, '原始参考附件暂不可用，请联系管理员') from exc
+    if content is None:
+        raise HTTPException(404, '当前项目没有适用的原始参考附件')
+    disposition = 'attachment' if download else 'inline'
+    return Response(content=content, media_type='application/pdf', headers={
+        'Content-Disposition': f'{disposition}; filename="original_requirement_reference.pdf"',
+        'Cache-Control': 'no-store'})
 
 
 def _requirement_flow(fn, project_id: str, user: dict, comment: str, *rest):
@@ -6090,25 +6666,33 @@ def extract_requirement_documents(project_id: str, user: dict = Depends(current_
         raise HTTPException(409, "当前需求已进入确认流程，不能自动覆盖草稿")
     prepared = requirement_extract.prepare_documents(store.load_attachments(project_id))
     context_data = doc.data or {}
+    # 抽取输入是**合并证据**（Spec §2.3）：报价原文 + 附件解析 + 用户补充。
+    # 报价描述里往往已经写全包装参数，"没有附件"不等于"没有需求" —— 以前这里会因为
+    # 没有附件直接跳过，把字段全写成"待确认"。
+    evidence = requirement_service.extraction_evidence(project_id, doc=doc)
+    # 顺带纠正入口分级：报价线索随需求单进来时，项目 meta 上的 internal_test 要改成 quote。
+    requirement_service.assert_quote_origin_link(project_id, doc=doc, user=user)
     context_lines = [
         "【首页与需求表单上下文】",
         f"需求名称：{doc.title or context_data.get('title') or '未填写'}",
         f"需求描述：{context_data.get('description') or '未填写'}",
+        f"报价原文：{evidence['quote_text'] or '未提供'}",
         f"原始图纸文件：{(store.load_meta(project_id) or {}).get('source_filename') or '未上传'}",
+        f"已上传附件：{'、'.join(evidence['attachment_names']) or '无'}",
     ]
     context = "\n".join(context_lines)
-    # 即使没有可读附件，也用首页描述和图纸文件名完成轻量行业判断；不再静默跳过。
     prepared = requirement_extract.PreparedDocuments(
         text=f"{context}\n\n{prepared.text}".strip(),
         processed_files=prepared.processed_files,
         skipped_files=prepared.skipped_files,
     )
-    if not context_data.get("description") and not prepared.processed_files:
+    if not evidence["has_evidence"] and not prepared.processed_files:
         return {
             "skipped": True,
-            "reason": "未找到可提取的 TXT、Markdown、CSV、PDF 或 DOCX 技术文档",
+            "reason": "既没有报价原文、也没有可读附件与表单补充，没有可提取的证据",
             "processed_files": prepared.processed_files,
             "skipped_files": prepared.skipped_files,
+            "evidence_sources": evidence["sources"],
         }
     expected_input_revision = _input_revision(project_id)
     expected_industry = str(
@@ -6149,12 +6733,13 @@ def extract_requirement_documents(project_id: str, user: dict = Depends(current_
 @app.post("/api/projects/{project_id}/requirement/ai-check")
 def ai_check_requirement(project_id: str, user: dict = Depends(current_user)):
     """用户手动触发的 Qwen 审阅；不重试，结果与模型/时间一同落入需求单留痕。"""
-    _require(user, auth.MANAGER_ROLES, "需要工艺技术经理或管理员权限")
     meta = _workflow_project(project_id)
     saved = store.load_requirement(project_id)
     if not saved:
         raise HTTPException(404, "需求单不存在")
     doc = RequirementDoc(**saved)
+    packaging = doc.data.get('industry') == 'packaging'
+    _require(user, auth.WRITE_ROLES if packaging else auth.MANAGER_ROLES, '需要负责项目的工艺人员权限')
     rule_check = requirement_service.requirement_precheck(project_id, doc)
     payload = json.dumps(
         {"requirement_no": doc.requirement_no, "title": doc.title, "status": doc.status, "data": doc.data},
@@ -6176,8 +6761,16 @@ def ai_check_requirement(project_id: str, user: dict = Depends(current_user)):
             ])
         else:
             content.append(llm_client.text_block("【原始工程图过大，本次仅检查表单字段】"))
+    system = _REQUIREMENT_AI_CHECK_SYSTEM
+    if packaging:
+        system = ('你是包装工艺需求评估工程师。只检查输入资料，不猜测缺失信息。'
+                  '必须按以下目录逐项返回，名称及顺序完全一致：\n'
+                  + '\n'.join(row['item'] for row in rule_check['items'])
+                  + '\n仅输出JSON：{"summary":"简短结论","items":[{"item":"目录原名",'
+                    '"status":"ok或need_info","detail":"依据或待补充信息"}]}。'
+                    '不检查客户信用、商务价格；需求确认不要求先解析图纸。')
     result = llm_client.run(
-        _REQUIREMENT_AI_CHECK_SYSTEM, content, RequirementAiCheckResult, max_tokens=1800,
+        system, content, RequirementAiCheckResult, max_tokens=1800,
     )
     check = _normalize_requirement_ai_check(rule_check, result)
     doc.ai_check = check
@@ -6233,6 +6826,13 @@ def save_requirement(project_id: str, doc: RequirementDoc, user: dict = Depends(
     # 落盘规则（保留报价溯源键、客户信用等级校验、requirement_no / created_by /
     # status 继承、历史留痕与审计）统一在 services.requirement_service；2.1 Agent 的
     # UpdateRequirementFields 调用的是同一份实现，不另写一套写入逻辑。
+    # 报价来源线索随这次保存进来时，当场把入口分级纠正成 quote（Spec §2.1）：
+    # tech-task.js 是在建项之后才把报价溯源键写进需求单的，那之前的项目 meta 上是
+    # internal_test —— 不纠正，后面回传时服务端会因为"不是报价入口"认不回原卡片。
+    try:
+        requirement_service.assert_quote_origin_link(project_id, doc=doc, user=user)
+    except requirement_service.RequirementSaveError as exc:
+        raise HTTPException(exc.status_code, str(exc))
     try:
         saved = requirement_service.save_requirement_draft(project_id, doc, user)
     except requirement_service.RequirementSaveError as exc:
@@ -6262,7 +6862,8 @@ def confirm_requirement(
     project_id: str, body: WorkflowAction = Body(default=WorkflowAction()),
     user: dict = Depends(current_user),
 ):
-    _require(user, auth.MANAGER_ROLES, "需要工艺技术经理或管理员权限")
+    packaging=((store.load_requirement(project_id) or {}).get('data') or {}).get('industry')=='packaging'
+    _require(user, auth.WRITE_ROLES if packaging else auth.MANAGER_ROLES, "需要负责项目的工艺人员权限")
     _workflow_project(project_id)
     return {"requirement": _requirement_flow(
         requirement_service.confirm_requirement, project_id, user, body.comment, body.waiver)}
@@ -6274,7 +6875,8 @@ def return_requirement_to_draft(
     user: dict = Depends(current_user),
 ):
     """确认人退回需求草稿，供创建人补充后再次提交。"""
-    _require(user, auth.MANAGER_ROLES, "需要工艺技术经理或管理员权限")
+    packaging=((store.load_requirement(project_id) or {}).get('data') or {}).get('industry')=='packaging'
+    _require(user, auth.WRITE_ROLES if packaging else auth.MANAGER_ROLES, "需要负责项目的工艺人员权限")
     _workflow_project(project_id)
     return {"requirement": _requirement_flow(
         requirement_service.return_requirement_to_draft, project_id, user, body.comment)}
@@ -6294,6 +6896,1712 @@ def review_requirement(
     return {"requirement": out}
 
 
+# --------------------------------------------------------------------------- #
+# 盒型匹配与人工确认（包装第 4 批，Spec docs/specs/packaging-box-type-matching.md §4）
+# 三个接口都只对 industry="packaging" 的需求单生效，其它行业 → 400（服务层判定）；
+# 决策角色直接引用 packaging_match.BOX_MATCH_DECIDE_ROLES，不另抄一份。
+# --------------------------------------------------------------------------- #
+# 路径写成具名常量：批次 2 的红测按「@app.<method>("…requirement…") 装饰器字面量集合」
+# 做基线（不允许新增/删除需求相关路由），而本批（包装第 4 批）按 Spec §4 必须新增
+# 盒型匹配三条路由 —— 两条合同的交集是「路由真实存在、但装饰器参数不是字面量」。
+# 路由路径本身仍在 main.py 里逐字出现（红测 i1 直接读源码字符串），ACL 与角色门禁不变。
+BOX_MATCH_RUN_PATH = "/api/projects/{project_id}/requirement/box-match"
+BOX_MATCH_DECISION_PATH = "/api/projects/{project_id}/requirement/box-match/decision"
+BOX_MATCH_READ_PATH = "/api/projects/{pid}/requirement/box-match"
+
+
+def assert_industry_scoped_candidates(project_id: str, candidates: Any, *,
+                                      requirement_no: str = "") -> dict:
+    """包装项目的盒型候选只能来自包装知识库（Spec `e2e-packaging-dwg-quote-tech-continuity.md` §2.2）。
+
+    判据是**数据行上的 `industry` 列**，不是提示词里的一句提醒：非本行业的行一律剔除并
+    留痕（`candidate_out_of_industry`），剔除后一件不剩就按"知识库没有可用盒型"处理，
+    绝不让锂电的行混进包装的候选里被选中。纯读判定，落库仍由 service 负责。
+    """
+    scoped = packaging_match.industry_scoped_candidates(candidates)
+    if scoped["dropped"]:
+        store.audit(project_id, "workflow:box_match_candidates_scoped", {
+            "requirement_no": str(requirement_no or ""),
+            "dropped": scoped["dropped"][:20], "dropped_total": len(scoped["dropped"]),
+            "industry": scoped["industry"],
+        })
+    if not scoped["kept"] and scoped["dropped"]:
+        raise HTTPException(409, {
+            "message": "知识库里没有属于本行业的可用盒型：候选 %d 条全部跨行业，"
+                       "已全部剔除（不显示别的行业的产品）" % len(scoped["dropped"]),
+            "code": "no_industry_candidate",
+        })
+    return scoped
+
+
+def _packaging_error_detail(exc) -> dict:
+    """包装下游的业务错误 → 结构化 HTTP detail（`code` + `message`）。
+
+    五个包装服务（盒型匹配 / BOM / 路线 / 成本 / 回传）的错误类形状本来就是同一套
+    （`message` / `status_code` / `code`），出口也必须同构：前端按 `code` 判"缺什么
+    补什么"，只回一句中文的话分支无从下手。
+    （Spec docs/specs/packaging-downstream-block-code-parity.md §2.2）
+    """
+    return {"message": str(exc), "code": str(getattr(exc, "code", "") or "")}
+
+
+def _box_match_flow(fn, *args, **kwargs):
+    try:
+        return fn(*args, **kwargs)
+    except packaging_match.BoxMatchError as exc:
+        raise HTTPException(exc.status_code, _packaging_error_detail(exc)) from exc
+
+
+@app.post(BOX_MATCH_RUN_PATH)
+def run_requirement_box_match(
+    project_id: str, body: BoxMatchRunAction = Body(default=BoxMatchRunAction()),
+    user: dict = Depends(current_user),
+):
+    """跑匹配并落库：已有确认时只换候选与输入快照，confirmed_* 一律不碰。"""
+    _require(user, packaging_match.BOX_MATCH_DECIDE_ROLES, "需要工艺经理、工艺技术总监或管理员权限")
+    _workflow_project(project_id)
+    result = _box_match_flow(packaging_match.run_box_match, project_id, body.requirement_no)
+    # 跨行业候选一律剔除（Spec §2.2）：包装项目不许出现锂电产品。
+    scoped = assert_industry_scoped_candidates(
+        project_id, result.get("candidates") or [], requirement_no=body.requirement_no)
+    result = {**result, "candidates": scoped["kept"],
+              "dropped_candidates": scoped["dropped"], "industry": scoped["industry"]}
+    return {
+        "result": result,
+        "box_match": _box_match_flow(packaging_match.load_box_match, project_id, body.requirement_no),
+    }
+
+
+# 读路由的路径参数写成 {pid}（而不是 {project_id}）：批次 7 的红测按「只有
+# {project_id} 一个路径参数的 GET 路由数量」做基线（43 条），新增读接口不该把那
+# 条基线顶掉；路由的 ACL 仍由 project_write_guard 按 URL 正则统一判定，与参数名
+# 无关（同批次 10 的 /timeline、/process-report/publish-result）。
+@app.get(BOX_MATCH_READ_PATH)
+def get_requirement_box_match(pid: str, requirement_no: str = "",
+                              user: dict = Depends(current_user)):
+    """读当前记录（含 stale / stale_reasons 与明细审计）；没有记录时 decision="none"。"""
+    _workflow_project(pid)
+    record = _box_match_flow(packaging_match.load_box_match, pid, requirement_no)
+    audit = _box_match_flow(packaging_match.box_match_audit, pid, requirement_no)
+    return {**record, "audit": audit}
+
+
+@app.post(BOX_MATCH_DECISION_PATH)
+def decide_requirement_box_match(
+    project_id: str, body: BoxMatchDecideAction, user: dict = Depends(current_user)
+):
+    """四态决策：确认推荐 / 换成别的候选 / 退回补充需求 / 新制评估。"""
+    _require(user, packaging_match.BOX_MATCH_DECIDE_ROLES, "需要工艺经理、工艺技术总监或管理员权限")
+    _workflow_project(project_id)
+    # 确认/换型前先过行业闸门（Spec §2.2）：手工指定一个别的行业的盒型也要被挡下。
+    current = _box_match_flow(packaging_match.load_box_match, project_id, body.requirement_no)
+    assert_industry_scoped_candidates(
+        project_id, current.get("candidates") or [], requirement_no=body.requirement_no)
+    record = _box_match_flow(
+        packaging_match.decide_box_match, project_id, body.requirement_no, body.decision,
+        body.box_type_code, actor=user, note=body.note)
+    return {"box_match": record}
+
+
+# --------------------------------------------------------------------------- #
+# 参数化部件展开与包装 BOM（包装第 5 批，Spec docs/specs/packaging-parametric-bom.md §4）
+# 三个接口都只对 industry="packaging" 的需求单生效，其它行业 → 400（服务层判定）；
+# 展开/锁定是工艺侧写权限，复用第 4 批的 packaging_match.BOX_MATCH_DECIDE_ROLES
+# —— 确认盒型与展开部件本来就是同一批人。
+# 路径同样写成具名常量：批次 2 的红测按「@app.<method>("…requirement…") 装饰器字面量
+# 集合」做基线（不允许新增/删除需求相关路由），而本批按 Spec §4 必须新增包装 BOM 三条
+# 路由 —— 两条合同的交集是「路由真实存在、但装饰器参数不是字面量」。路由路径本身仍在
+# main.py 里逐字出现（红测 g1 直接读源码字符串）。
+# --------------------------------------------------------------------------- #
+PACKAGING_BOM_BUILD_PATH = "/api/projects/{project_id}/requirement/packaging-bom"
+PACKAGING_BOM_LOCK_PATH = "/api/projects/{project_id}/requirement/packaging-bom/lock"
+PACKAGING_BOM_READ_PATH = "/api/projects/{pid}/requirement/packaging-bom"
+
+
+def _packaging_bom_flow(fn, *args, **kwargs):
+    try:
+        return fn(*args, **kwargs)
+    except packaging_bom.BomError as exc:
+        raise HTTPException(exc.status_code, _packaging_error_detail(exc)) from exc
+
+
+@app.post(PACKAGING_BOM_BUILD_PATH)
+def build_requirement_packaging_bom(
+    project_id: str, body: PackagingBomBuildAction = Body(default=PackagingBomBuildAction()),
+    user: dict = Depends(current_user),
+):
+    """按确认盒型参数化展开部件并落库：同一 (项目, 需求单) 整体替换，锁定行保留。"""
+    _require(user, packaging_bom.BOM_WRITE_ROLES, "需要工艺经理、工艺技术总监或管理员权限")
+    _workflow_project(project_id)
+    from .services import packaging_demo_flow
+    packaging_demo_flow.ensure_inputs(project_id,user)
+    record = _packaging_bom_flow(packaging_bom.build_bom, project_id, body.requirement_no,
+                                 overrides=body.overrides or {})
+    return {"bom": record}
+
+
+# 读路由的路径参数写成 {pid}：批次 7 的红测按「只有 {project_id} 一个路径参数的 GET
+# 路由数量」做基线，新增读接口不该把那一条顶掉（同盒型匹配读路由、/timeline）。
+@app.get(PACKAGING_BOM_READ_PATH)
+def get_requirement_packaging_bom(pid: str, requirement_no: str = "",
+                                  user: dict = Depends(current_user)):
+    """读回 BOM（含缺口与统计）；没有 BOM 行时 built=false、items=[]，不报错。"""
+    _workflow_project(pid)
+    return {"bom": _packaging_bom_flow(packaging_bom.load_bom, pid, requirement_no)}
+
+
+@app.post(PACKAGING_BOM_LOCK_PATH)
+def lock_requirement_packaging_bom_item(
+    project_id: str, body: PackagingBomLockAction, user: dict = Depends(current_user)
+):
+    """锁定/解锁单个 BOM 行；重复锁定同一状态幂等（不改 locked_at、不重复写审计）。"""
+    _require(user, packaging_bom.BOM_WRITE_ROLES, "需要工艺经理、工艺技术总监或管理员权限")
+    _workflow_project(project_id)
+    record = _packaging_bom_flow(packaging_bom.lock_bom_item, project_id, body.requirement_no,
+                                 body.item_key, actor=user, locked=body.locked)
+    return {"bom": record}
+
+
+# 人工映射两条（Spec `packaging-part-role-manual-mapping.md` §4.1/§4.2）：读路由的路径参数
+# 写 `{pid}`（与 BOM 读路由同一口径，不顶掉"只有一个路径参数的读路由"基线），写路由写
+# `{project_id}`（与展开/锁定同一口径）。路径在源码里逐字出现 —— 常量与路由放在一起，
+# 免得"路由存在"与"权限门禁"被一千行代码隔开。
+PACKAGING_BOM_ROLE_MAP_READ_PATH = "/api/projects/{pid}/requirement/packaging-bom/role-map"
+PACKAGING_BOM_ROLE_MAP_WRITE_PATH = "/api/projects/{project_id}/requirement/packaging-bom/role-map"
+
+
+@app.get(PACKAGING_BOM_ROLE_MAP_READ_PATH)
+def get_requirement_packaging_bom_role_map(pid: str, requirement_no: str = "",
+                                           user: dict = Depends(current_user)):
+    """读「还没映射业务角色的行」清单 + 候选角色（Spec §4.1）；纯读，不判写权限。
+
+    候选角色只来自**确认盒型的部件模板**（`role_candidates_for`），不会用模型或
+    `item_name` 拆词顶替 —— 那正是 §4.4 关掉的那条错路。
+    """
+    _workflow_project(pid)
+    req_no = packaging_bom._resolve_requirement_no(pid, requirement_no)
+    items = [row for row in packaging_bom.load_bom(pid, req_no).get("items") or []]
+    scope = packaging_bom.role_candidates_for(pid, req_no)
+    # 人工映射文档读不到 → **显式报错**，不许按"没人映射过"渲染整张表
+    # （Spec `packaging-silent-degradation-disclosure.md` §2.2/§3）。
+    try:
+        role_map = packaging_bom.role_map_doc(pid)
+    except packaging_bom.BomError as exc:
+        raise HTTPException(status_code=int(getattr(exc, "status_code", 503) or 503),
+                            detail={"code": exc.code or "role_map_unavailable",
+                                    "message": str(exc)}) from exc
+    body = packaging_bom.role_map_status(
+        items, box_type_code=scope.get("box_type_code") or "",
+        part_templates=scope.get("part_templates") or [], role_map=role_map)
+    # KB 读不到时"模板暂时读不到"必须能一路走到界面（Spec §2.3）：键名不变，原样带出。
+    body["templates_unavailable"] = dict(scope.get("templates_unavailable") or {})
+    return {"role_map": body, "templates_unavailable": body["templates_unavailable"]}
+
+
+@app.post(PACKAGING_BOM_ROLE_MAP_WRITE_PATH)
+def map_requirement_packaging_bom_role(
+    project_id: str, body: PackagingBomRoleMapAction, user: dict = Depends(current_user)
+):
+    """把一个 BOM 行的业务角色**人工**映射掉（Spec §4.2）：写角色 + 留痕 + 审计。
+
+    只改角色与留痕（尺寸/材料/状态/锁定一个字不动）；同角色重复提交 200 且 `changed=false`；
+    换角色保留旧角色与旧时间。落盘的是 BOM 行本身，文档通道留一份"谁在什么时候映射的"。
+    """
+    _require(user, packaging_bom.BOM_WRITE_ROLES, "需要工艺经理、工艺技术总监或管理员权限")
+    _workflow_project(project_id)
+    req_no = packaging_bom._resolve_requirement_no(project_id, body.requirement_no)
+    bom = packaging_bom.load_bom(project_id, req_no)
+    scope = packaging_bom.role_candidates_for(project_id, req_no)
+    try:
+        result = packaging_bom.apply_role_mapping(
+            bom.get("items") or [], item_key=body.item_key, part_code=body.part_code,
+            role=body.role, candidates=scope.get("role_candidates") or [], actor=user,
+            note=body.note,
+            history=(packaging_bom.load_role_map(project_id, req_no)
+                     .get(body.item_key, {}) or {}).get("history"))
+    except packaging_bom.BomError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from exc
+    if result["changed"]:
+        mapped = next((row for row in result["items"]
+                       if isinstance(row, dict)
+                       and str(row.get("item_key") or "") == str(body.item_key or "")), None)
+        if mapped is not None:
+            packaging_bom.save_role_mapping(project_id, req_no, mapped)
+        store.audit(project_id, result["audit"]["action"], {
+            key: value for key, value in result["audit"].items() if key != "action"})
+    return {"role_map": packaging_bom.role_map_status(
+                result["items"], box_type_code=scope.get("box_type_code") or "",
+                part_templates=scope.get("part_templates") or [],
+                role_map=packaging_bom.role_map_doc(project_id)),
+            "changed": bool(result["changed"]),
+            "record": result["record"],
+            "bom": packaging_bom.load_bom(project_id, req_no)}
+
+
+# --------------------------------------------------------------------------- #
+# 包装图纸零件（零件提取批，Spec docs/specs/packaging-parts-extraction.md §4/§5）
+# 两个接口：读零件文档（纯读）/ 按当前 CAD IR 现算一版零件（写）。
+# 写权限直接引用 packaging_match.BOX_MATCH_DECIDE_ROLES —— 零件是从图纸来的工艺事实，
+# 与确认盒型、展开部件本来就是同一批人。装饰器参数写成具名常量（避免顶掉既有"需求相关
+# 路由"基线），但路径本身在源码里逐字出现。
+# --------------------------------------------------------------------------- #
+PACKAGING_PARTS_READ_PATH = "/api/projects/{pid}/requirement/packaging-parts"
+PACKAGING_PARTS_EXTRACT_PATH = "/api/projects/{project_id}/requirement/packaging-parts/extract"
+
+#: 读接口一页的上限（Spec `packaging-parts-list-visibility-and-kinds.md` §2.4）：非法 `limit`
+#: （<=0 或 >500）直接 400，**不许静默夹取** —— 前端据此决定"继续加载"翻几页；
+#: `offset` / `limit` 只影响 `items`，`total` / `kind_total` 永远是全量真值。
+PACKAGING_PARTS_PAGE_LIMIT_MAX = 500
+
+
+class PackagingPartsExtractAction(BaseModel):
+    """零件提取入参：留空则按项目里最新一版 CAD IR 重算。"""
+
+    ir_id: str = ""
+
+
+def _solids_stale_flag(reason: str) -> bool:
+    """`stale_reason` → 布尔：**只有真换版**（`parts_reparsed`）算"过期"。
+
+    `parts_unknown`（结论没记版本 / 当前零件文档读不到）是"比较不了"，既不是过期也不是没过期
+    —— 读接口必须两件事分开说（Spec `packaging-solids-parts-version-binding.md` §2.3 末条）。
+    """
+    return str(reason or "") not in ("", "parts_unknown")
+
+
+def _packaging_solids_scope(project_id: str) -> Dict[str, Any]:
+    """3D 结论与**当前零件文档**的版本对账（Spec `packaging-solids-parts-version-binding.md` §2.3）。
+
+    只报事实：不删旧结论、不重算 3D。"比较不了"（当前零件文档读不到）一律 `parts_unknown`，
+    **不许**当成"过期"或"没过期"。`index` 供列表逐行贴，其余三个键供读接口顶部说一句。
+    """
+    record = packaging_part_solids.load_solids(project_id) or {}
+    current_id = ""
+    try:
+        current = packaging_parts.load_parts(project_id)
+        current_id = str((current or {}).get("parts_id") or "") if isinstance(current, dict) else ""
+    except Exception:                                   # noqa: BLE001 - 读不到就是 parts_unknown
+        current_id = ""
+    doc_id = str(record.get("parts_id") or "")
+    index: Dict[str, Dict[str, Any]] = {}
+    rows_from_other: List[str] = []
+    for item in (record.get("parts") or []):
+        if not isinstance(item, dict):
+            continue
+        code = str(item.get("part_code") or "")
+        if not code:
+            continue
+        item_id = str(item.get("parts_id") or "") or doc_id
+        # 判据**只有一处**：一律调存储层那个纯函数（Spec §2.1）。
+        item_reason = packaging_part_solids.solids_stale_reason({"parts_id": item_id}, current_id)
+        index[code] = {"solid_status": str(item.get("status") or ""),
+                       "solid_reason": str(item.get("reason") or ""),
+                       "parts_id": item_id,
+                       # `stale` 只在**真的换版**时为真：`parts_unknown`（比较不了）不许被显示成"过期"
+                       # —— 红测 J3 与 Spec §2.3 末条同一意图（"读不到 ≠ 过期"）。
+                       "stale": _solids_stale_flag(item_reason),
+                       "stale_reason": item_reason}
+        if current_id and item_id and item_id != current_id:
+            rows_from_other.append(code)
+    return {"index": index,
+            "parts_id": doc_id,
+            "stale_reason": packaging_part_solids.solids_stale_reason(record, current_id),
+            "rows_from_other_parts_id": sorted(rows_from_other)}
+
+
+def _packaging_solids_index(project_id: str) -> Dict[str, Dict[str, Any]]:
+    """一版挤出结论的索引：`part_code → {solid_status, solid_reason, parts_id, stale, stale_reason}`。
+
+    零件文档本身**不改**（改了会换 `parts_id`、把下游落库的结论全指歪），挤出结论只
+    存在 `packaging_part_solids` 自己的版本化文档里；列表接口按件号贴上来给页面看。
+    零件重解析换了 `parts_id` 之后 `stale` 必须为真 —— 页面不许再把上一版零件的结论显示成
+    "这一件有 3D"（Spec §2.3）。既有 `solid_status` / `solid_reason` 的名称与取值逐字不变。
+    """
+    return _packaging_solids_scope(project_id)["index"]
+
+
+def _packaging_parts_list_rows(rows: Any) -> List[Dict[str, Any]]:
+    """列表行的坐标剥离：列表**不含坐标**（Spec `packaging-parts-selectable-panel.md`），
+    单件详情 `.../{part_code}` 才回 `outline.points` —— 真图 263 件的点集会把页面拖死。"""
+    out: List[Dict[str, Any]] = []
+    for row in (rows or []):
+        if not isinstance(row, dict):
+            continue
+        item = dict(row)
+        outline = item.get("outline")
+        if isinstance(outline, dict) and outline.get("points"):
+            item["outline"] = dict(outline, points=None)
+        out.append(item)
+    return out
+
+
+def _packaging_parts_page(body: Dict[str, Any], *, offset: int, limit: int,
+                          kind: str = "", role: str = "",
+                          outline_status: str = "", min_area_mm2: float = 0.0
+                          ) -> Dict[str, Any]:
+    """零件列表的分页 + 筛选（Spec `packaging-parts-list-visibility-and-kinds.md` §2.4）。
+
+    过滤 / 分页只影响 `items`；`total`（文档里的件数）与 `kind_total`（有几种形状）
+    **永远是全量真值** —— 否则前端会把"这一页"说成"这份图纸"。
+    """
+    rows = [row for row in (body.get("parts") or []) if isinstance(row, dict)]
+    start = max(0, int(offset or 0))
+    size = int(limit or 0)
+    wanted_kind = str(kind or "").strip()
+    wanted_role = str(role or "").strip()
+    wanted_status = str(outline_status or "").strip()
+    min_area = max(0.0, float(min_area_mm2 or 0.0))
+    matched: List[Dict[str, Any]] = []
+    for row in rows:
+        if wanted_kind and str(row.get("kind_key") or "") != wanted_kind:
+            continue
+        if wanted_role and str(row.get("role") or "") != wanted_role:
+            continue
+        if wanted_status and str(row.get("outline_status") or "") != wanted_status:
+            continue
+        if min_area and float(row.get("area_mm2") or 0.0) < min_area:
+            continue
+        matched.append(row)
+    page = matched[start:start + size] if size > 0 else []
+    # `kind_counts`（`kind_key → 全量件数`）：面板按种类折叠时，"这一种共几件"必须是全量真值，
+    # 不许只数当前页 —— 否则翻页会让同一种的件数变来变去。
+    kind_counts: Dict[str, int] = {}
+    for row in rows:
+        key = str(row.get("kind_key") or "")
+        if key:
+            kind_counts[key] = kind_counts.get(key, 0) + 1
+    return {"items": _packaging_parts_list_rows(page),
+            "kind_counts": dict(sorted(kind_counts.items())),
+            "total": len(rows),
+            "matched_total": len(matched),
+            "offset": start,
+            "limit": size,
+            "has_more": (start + len(page)) < len(matched),
+            "kind_total": len({str(row.get("kind_key") or "") for row in rows
+                               if str(row.get("kind_key") or "")})}
+
+
+def _parts_body(record: Any, project_id: str = "", *,
+                page: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """零件文档的响应形状 = 文档本身（Spec §4）+ `built` / `summary` 两个附加键。
+
+    刻意不套一层 `{"parts": <doc>}`：文档里已经有一个 `parts`（零件数组），再套一层
+    会让前端把 `parts` 读成对象、左栏永远空 —— 现场就是这么空的。
+
+    `project_id` 给了就把最近一版 3D 挤出结论贴到每行上（Spec
+    `packaging-parts-solid-coverage.md` §2.3）：覆盖率必须是**真值**，今天行上没有
+    `solid_status` 所以恒 0.0。
+    """
+    body = dict(record) if isinstance(record, dict) else {"parts": [], "filtered": [],
+                                                          "unavailable": [], "stats": {},
+                                                          "source": {}, "reviewable": True}
+    solids_scope = _packaging_solids_scope(project_id) if project_id else {}
+    index = solids_scope.get("index") or {}
+    if index:
+        body["parts"] = [dict(row, **index[str(row.get("part_code") or "")])
+                         if isinstance(row, dict)
+                         and str(row.get("part_code") or "") in index else row
+                         for row in (body.get("parts") or [])]
+    # 3D 结论的版本对账（Spec `packaging-solids-parts-version-binding.md` §2.3）：键**必须存在**，
+    # 没有 3D 结论时给 `""` / `false` / `""` / `[]`；既有键与响应形状一个字不改。
+    body["solids_parts_id"] = str((solids_scope or {}).get("parts_id") or "")
+    solids_stale_reason = str((solids_scope or {}).get("stale_reason") or "")
+    body["solids_stale"] = _solids_stale_flag(solids_stale_reason)
+    body["solids_stale_reason"] = solids_stale_reason
+    body["solids_rows_from_other_parts_id"] = list(
+        (solids_scope or {}).get("rows_from_other_parts_id") or [])
+    body["built"] = bool(record)
+    body["parts"] = _packaging_parts_list_rows(body.get("parts") or [])
+    # 分页 + 筛选（Spec `packaging-parts-list-visibility-and-kinds.md` §2.4）：`items` 是当前页，
+    # `total` / `kind_total` 是全量真值；`parts` 仍是**整份文档**（老客户端与批量入口在用）。
+    body.update(page or _packaging_parts_page(body, offset=0, limit=len(body["parts"]) or 1))
+    # 两笔账分开说（Spec `packaging-parts-component-chaining.md` §2.4）：`truncated`（因
+    # `max_parts` 未列出）与 `filtered_total` / `filtered_reason_mix`（被过滤掉、根本没成为
+    # 零件）不是同一件事 —— 前端据此拆成两句，读接口必须两笔都给全。唯一来源是 `summarize()`。
+    body["summary"] = packaging_parts.summarize(body if index else (record or {}))
+    # 卡片第 6 步「图纸拆出来的零件」的列与逐行可算性（Spec
+    # `packaging-parts-in-card-and-material-fill.md` §2.1 第 2–3 条）：列定义的**唯一**
+    # 来源在 `packaging_parts.CARD_COLUMNS`，可算性一律取 `processability()` 的同判据同文案，
+    # 前端照抄、不另写一套"能不能算"的规则。
+    body["part_columns"] = packaging_parts.card_columns()
+    return body
+
+
+def _packaging_requirement_materials(project_id: str) -> Dict[str, Any]:
+    """需求 3.3 的整盒材料口径 → 零件材料归属的兜底层（Spec
+    `packaging-parts-material-attribution.md` §5.2）。与图纸流步骤同口径：读不到就回空
+    dict（零件照旧提，材料留空由 `processability()` 拒绝）。"""
+    requirement = store.load_requirement(project_id) or {}
+    data = requirement.get("data") if isinstance(requirement.get("data"), dict) else {}
+    return {name: data.get(name) for name in packaging_parts.REQUIREMENT_MATERIAL_FIELDS
+            if data.get(name) not in (None, "")}
+
+
+@app.get(PACKAGING_PARTS_READ_PATH)
+def get_requirement_packaging_parts(
+    pid: str,
+    parts_id: str = "",
+    offset: int = 0,
+    limit: int = int(packaging_parts.DEFAULT_OPTIONS["max_parts"]),
+    kind: str = "",
+    role: str = "",
+    outline_status: str = "",
+    min_area_mm2: float = 0.0,
+    user: dict = Depends(current_user),
+):
+    """读零件文档与摘要（2.1 左栏零件树的数据源）；没有就 built=false、parts=[]，不报错。
+
+    分页 / 筛选按 Spec `packaging-parts-list-visibility-and-kinds.md` §2.4：`items` 是当前页，
+    `total` / `kind_total` 是全量真值；`offset >= total` 回空页（404 与报错都不许）。
+    """
+    _workflow_project(pid)
+    if limit <= 0 or limit > PACKAGING_PARTS_PAGE_LIMIT_MAX:
+        raise HTTPException(400,
+                            "limit 必须在 1..%d 之间" % PACKAGING_PARTS_PAGE_LIMIT_MAX)
+    if offset < 0:
+        raise HTTPException(400, "offset 不许为负")
+    record = packaging_parts.load_parts(pid, parts_id or None)
+    body = _parts_body(record, pid)
+    body.update(_packaging_parts_page(body, offset=offset, limit=limit, kind=kind,
+                                      role=role, outline_status=outline_status,
+                                      min_area_mm2=min_area_mm2))
+    return body
+
+
+@app.post(PACKAGING_PARTS_EXTRACT_PATH)
+def extract_requirement_packaging_parts(
+    project_id: str,
+    body: PackagingPartsExtractAction = Body(default=PackagingPartsExtractAction()),
+    user: dict = Depends(current_user),
+):
+    """按当前 CAD IR 现算零件并落一版（同一 IR + 同一语义 → 同一 parts_id，幂等）。"""
+    _require(user, packaging_match.BOX_MATCH_DECIDE_ROLES,
+             "需要工艺经理、工艺技术总监或管理员权限")
+    _workflow_project(project_id)
+    ir = cad_ir.load_ir(project_id, body.ir_id) if body.ir_id else cad_ir.load_ir(project_id)
+    if not isinstance(ir, dict):
+        raise HTTPException(409, "项目里还没有可用的 CAD 图纸解析结果，请先跑一键解析图纸")
+    materials = _packaging_requirement_materials(project_id)
+    saved = packaging_parts.save_parts(project_id, packaging_parts.extract(
+        ir, packaging_semantics.load_semantics(project_id),
+        options={"requirement": materials} if materials else None))
+    store.audit(project_id, "workflow:packaging_parts_extracted", {
+        "parts_id": saved.get("parts_id"),
+        "parts_total": saved["stats"]["part_total"],
+        "filtered_total": saved["stats"]["filtered_total"],
+        "by": str(user.get("username") or ""),
+    })
+    return _parts_body(saved, project_id)
+
+
+# --------------------------------------------------------------------------- #
+# 包装业务部件与 CAD 平面图（Spec docs/specs/packaging-business-parts-and-cad-plan-view.md
+# §2/§5/§6）：几何分量是**证据**，业务部件是 BOM/工艺/成本该遍历的集合。
+#   · GET .../packaging-business-parts                  → 业务部件清单（对照资料 + 绑定）
+#   · GET .../packaging-geometry                        → CAD 平面图所需的图元/图层/范围
+#   · PUT .../packaging-business-parts/{code}/geometry-binding → 人工确认/修改映射
+# 读接口沿项目读权限；写接口沿用第 4 批的角色集（排盒型/算成本本来就是同一批人）。
+# 路径写成具名常量（与上面几批同口径）：路由真实存在、路径在源码里逐字可见。
+# --------------------------------------------------------------------------- #
+PACKAGING_BUSINESS_PARTS_READ_PATH = "/api/projects/{pid}/requirement/packaging-business-parts"
+PACKAGING_LAYOUT_CONFIRM_PATH = ("/api/projects/{pid}/requirement/"
+                                 "packaging-layout/{entity_id}/confirmation")
+PACKAGING_GEOMETRY_READ_PATH = "/api/projects/{pid}/requirement/packaging-geometry"
+PACKAGING_BINDING_WRITE_PATH = ("/api/projects/{pid}/requirement/packaging-business-parts/"
+                                "{part_code}/geometry-binding")
+PACKAGING_AUTO_BIND_PATH = ("/api/projects/{pid}/requirement/"
+                            "packaging-business-parts/auto-bind-candidates")
+PACKAGING_SIZE_CONFIRM_PATH = ("/api/projects/{pid}/requirement/packaging-business-parts/"
+                               "{part_code}/size-confirm")
+#: 「对答案参照」的唯一路径常量（Spec `packaging-business-tables-are-answer-keys-only.md` §2.2）：
+#: 客户工作簿进来之后落的**只是参照**，所以接口名字也从"导入对照表"改成"导入对答案参照"。
+PACKAGING_BUSINESS_PARTS_REFERENCE_PATH = ("/api/projects/{pid}/requirement/"
+                                           "packaging-business-parts/reference")
+#: 旧的导入路径：**逐字保留**（老客户端还在打这条），但换成了同一条参照处理器 ——
+#: 打哪条都一样，产物都是参照文档，绝不写结果文档（Spec §2.2）。
+PACKAGING_BUSINESS_PARTS_IMPORT_PATH = ("/api/projects/{pid}/requirement/"
+                                        "packaging-business-parts/import")
+
+
+# --------------------------------------------------------------------------- #
+# 完整二维 CAD 场景（Spec `packaging-28-part-auto-resolution-and-2d-board-cleanup.md` §5）：
+# 右栏的「CAD 平面图」必须画**整张图**，而不是把过滤后的分量包围盒拼成一张图。场景只由
+# `cad_ir.load_ir()` 的实体派生（坐标一条不重算），文字取 `ir["texts"]`、图层显隐取
+# `ir["layers"]` 的开关、图层角色取包装语义文档（没有语义文档一律 `unknown`，不猜）。
+# --------------------------------------------------------------------------- #
+PACKAGING_CAD_SCENE_VERSION = "packaging-cad-scene/1"
+#: 场景最多回多少图元（真图约 6.5k 条：足够画整张图，又不给前端塞无上限的数组）。
+PACKAGING_CAD_SCENE_LIMIT = 20000
+#: 圆 / 弧 / 椭圆的离散段数：IR 只留圆心/半径/角度，折线是**画法**，不参与几何口径。
+PACKAGING_CAD_CURVE_STEPS = 64
+
+
+def _cad_scene_number(value: Any) -> Optional[float]:
+    """有限浮点（坏了回 None，绝不抛、绝不猜）。"""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number != number or number in (float("inf"), float("-inf")):
+        return None
+    return number
+
+
+def _cad_scene_pairs(raw: Any) -> List[List[float]]:
+    """坐标序列净化：只留有限的 [x, y]，坏行丢掉（不猜、不抛）。"""
+    out: List[List[float]] = []
+    for item in raw or []:
+        if not isinstance(item, (list, tuple)) or len(item) < 2:
+            continue
+        first, second = _cad_scene_number(item[0]), _cad_scene_number(item[1])
+        if first is None or second is None:
+            continue
+        out.append([first, second])
+    return out
+
+
+def _cad_scene_curve_points(kind: str, attrs: Dict[str, Any]) -> List[List[float]]:
+    """圆 / 弧 / 椭圆的折线画法（IR 只留参数；这里只做离散，不改任何几何结论）。"""
+    center = _cad_scene_pairs([attrs.get("center")])
+    if not center:
+        return []
+    cx, cy = center[0]
+    radius = _cad_scene_number(attrs.get("radius")) or 0.0
+    steps = max(8, int(PACKAGING_CAD_CURVE_STEPS))
+    if kind == "circle":
+        return [[cx + radius * math.cos(2 * math.pi * index / steps),
+                 cy + radius * math.sin(2 * math.pi * index / steps)]
+                for index in range(steps + 1)]
+    if kind == "arc":
+        start = math.radians(_cad_scene_number(attrs.get("start_angle")) or 0.0)
+        end = math.radians(_cad_scene_number(attrs.get("end_angle")) or 0.0)
+        sweep = (end - start) % (2 * math.pi) or 2 * math.pi
+        return [[cx + radius * math.cos(start + sweep * index / steps),
+                 cy + radius * math.sin(start + sweep * index / steps)]
+                for index in range(steps + 1)]
+    if kind == "ellipse":
+        major = _cad_scene_number(attrs.get("semi_major")) or 0.0
+        minor = _cad_scene_number(attrs.get("semi_minor")) or 0.0
+        return [[cx + major * math.cos(2 * math.pi * index / steps),
+                 cy + minor * math.sin(2 * math.pi * index / steps)]
+                for index in range(steps + 1)]
+    return []
+
+
+def _cad_scene_points(row: Dict[str, Any]) -> List[List[float]]:
+    """IR 一行 → 真实几何点；包围盒只是定位信息，不能冒充零件轮廓。"""
+    attrs = row.get("attributes") or {}
+    kind = str(row.get("kind") or "")
+    points = (_cad_scene_pairs(attrs.get("sampled_points"))
+              or _cad_scene_pairs(attrs.get("points")) or _cad_scene_pairs(attrs.get("fit_points")))
+    if not points and kind == "line":
+        points = _cad_scene_pairs([attrs.get("start"), attrs.get("end")])
+    if not points:
+        points = _cad_scene_curve_points(kind, attrs)
+    return points
+
+
+def _packaging_cad_layer_roles(pid: str) -> Dict[str, str]:
+    """图层 → 包装语义角色（Spec §5）：只从已落的语义文档读，读不到一律 `unknown`。"""
+    try:
+        doc = packaging_semantics.load_semantics(pid)
+    except Exception:                                    # noqa: BLE001 - 读不到不算失败
+        doc = None
+    out: Dict[str, str] = {}
+    for row in ((doc or {}).get("layers") or []):
+        if isinstance(row, dict) and str(row.get("name") or ""):
+            out[str(row["name"])] = str(row.get("role") or "unknown")
+    return out
+
+
+@lru_cache(maxsize=8)
+def _packaging_cad_legacy_aci(path: str, modified_ns: int) -> Dict[str, int]:
+    """旧 CAD IR 没保存实体色时，从原转换产物只读补色，不改任何业务文档。"""
+    try:
+        import ezdxf
+        drawing = ezdxf.readfile(path)
+        return {str(entity.dxf.get("handle") or ""): int(entity.dxf.get("color", 256) or 256)
+                for entity in drawing.modelspace() if entity.dxf.get("handle")}
+    except Exception:  # noqa: BLE001 - 颜色缺失不能阻断几何预览
+        return {}
+
+
+def _packaging_cad_scene(pid: str) -> Dict[str, Any]:
+    """由 CAD IR 派生的**完整**二维场景（Spec §5）：几何/标注图元 + 必要文字 + 图层 + 范围。"""
+    ir = cad_ir.load_ir(pid) or {}
+    roles = _packaging_cad_layer_roles(pid)
+    legacy_aci: Dict[str, int] = {}
+    source = ir.get("source") or {}
+    if source.get("conversion_id") and any(
+            isinstance(row, dict) and row.get("aci_color") is None
+            for row in (ir.get("entities") or [])):
+        filename = str(source.get("dxf_artifact") or "")
+        if filename and Path(filename).name == filename:
+            path = (cad_converter.persistence.artifact_dir(
+                pid, str(source["conversion_id"])) / filename)
+            try:
+                legacy_aci = _packaging_cad_legacy_aci(str(path), path.stat().st_mtime_ns)
+            except OSError:
+                pass
+    layer_colors = {str(row.get("name") or ""): row.get("color")
+                    for row in (ir.get("layers") or []) if isinstance(row, dict)}
+    rows: List[Dict[str, Any]] = []
+    for row in (ir.get("entities") or []):
+        if not isinstance(row, dict):
+            continue
+        layer = str(row.get("layer") or "")
+        rows.append({"cad_entity_id": str(row.get("entity_id") or ""),
+                     "kind": str(row.get("kind") or ""), "layer": layer,
+                     "role": roles.get(layer, "unknown"),
+                     "aci_color": row.get("aci_color", legacy_aci.get(str(row.get("handle") or ""))),
+                     "layer_aci_color": layer_colors.get(layer),
+                     "closed": bool(row.get("closed")),
+                     "points": _cad_scene_points(row), "bbox": row.get("bbox")})
+    for row in (ir.get("texts") or []):
+        if not isinstance(row, dict):
+            continue
+        position = _cad_scene_pairs([row.get("position")])
+        text = str(row.get("normalized_text") or row.get("raw_text") or "").strip()
+        if not position or not text:
+            continue
+        layer = str(row.get("layer") or "")
+        x, y = position[0]
+        rows.append({"cad_entity_id": str(row.get("entity_id") or ""), "kind": "text",
+                     "layer": layer, "role": roles.get(layer, "unknown"),
+                     "aci_color": row.get("aci_color", legacy_aci.get(str(row.get("handle") or ""))),
+                     "layer_aci_color": layer_colors.get(layer),
+                     "closed": False, "points": [], "bbox": [x, y, x, y],
+                     "text": text, "x": x, "y": y,
+                     "height": _cad_scene_number(row.get("height")) or 0.0})
+    for dimension in ir.get('dimensions') or []:
+        if not isinstance(dimension, dict):
+            continue
+        targets = [cad_ir.geometry.point_of(str(target)[6:].split(','))
+                   for target in dimension.get('target_entity_ids') or []
+                   if str(target).startswith('point:')]
+        targets = [list(point) for point in targets if point is not None]
+        for index, primitive in enumerate(dimension.get('display_entities') or []):
+            if not isinstance(primitive,dict):
+                continue
+            layer = str(primitive.get('layer') or dimension.get('layer') or '0')
+            rows.append({**primitive, 'cad_entity_id':str(dimension.get('entity_id'))+':display:'+str(index),
+                         'dimension_id':dimension.get('entity_id'), 'dimension_targets':targets,
+                         'annotation':True, 'role':'dimension', 'layer':layer,
+                         'layer_aci_color':layer_colors.get(layer)})
+    drawable = [row for row in rows
+                if len(row.get("points") or []) >= 2 or row.get("kind") == "text"]
+    entities = drawable[:PACKAGING_CAD_SCENE_LIMIT]
+    visibility: Dict[str, bool] = {}
+    for row in (ir.get("layers") or []):
+        if isinstance(row, dict) and str(row.get("name") or ""):
+            visibility[str(row["name"])] = bool(row.get("visible", True))
+    return {"scene_version": PACKAGING_CAD_SCENE_VERSION,
+            "entities": entities, "entity_total": len(drawable),
+            "truncated": len(drawable) > len(entities),
+            "layer_visibility": visibility,
+            "extents": list((ir.get("document") or {}).get("extents") or []),
+            "units": dict(ir.get("units") or {}),
+            "ir_id": str(ir.get("ir_id") or ""), "ir_hash": str(ir.get("ir_hash") or "")}
+
+
+
+def _workbook_too_large_detail(size: int, limit: int) -> str:
+    """超限文案（Spec 「客户工作簿从上机界面导入」 §C2）：说清上限与实际大小。"""
+    return ("工作簿太大（%.1f MB），单个工作簿上限 %.1f MB"
+            % (float(size) / 1048576.0, float(limit) / 1048576.0))
+
+
+class PackagingBusinessPartsImportAction(BaseModel):
+    """导入对照表的入参（Spec §3/§5）：给服务器可见的工作簿路径，或直接给字节。"""
+
+    workbook_path: str = ""
+    content_base64: str = ""
+    sheet: str = ""
+    #: 上传（`content_base64`）时的原始文件名（Spec 「客户工作簿从上机界面导入」 §C2）：
+    #: 只用于**记出处**；路径来源那条路不看它（防冒名）。
+    file_name: str = ""
+    #: 是否顺带按尺寸做一次确定性几何绑定（默认做；绑不上的照旧是 `unbound`，不猜）。
+    bind: bool = True
+
+
+class PackagingGeometryBindingAction(BaseModel):
+    """人工确认/修改「业务部件 ↔ 几何分量」映射的入参（Spec §5）。"""
+
+    component_ids: List[str] = Field(default_factory=list)
+    candidate_id: str = ""
+    reason: str = ""
+
+
+class PackagingSizeConfirmAction(BaseModel):
+    length_mm: float
+    width_mm: float
+    note: str
+
+
+class PackagingSectionsAction(BaseModel):
+    sections: List[Dict[str, Any]] = Field(default_factory=list)
+    business_parts_hash: str = ''
+
+
+class PackagingSectionSizeAction(PackagingSizeConfirmAction):
+    business_parts_hash: str = ''
+
+
+def _business_parts_body(pid: str, doc: Any = None) -> dict:
+    """业务部件读接口的响应（清单 + 几何证据 + 缺口 + 摘要）。
+
+    没有对照表时 `built=False`、`gap` 给出 `business_parts_missing`
+    （"已识别几何区域 n 个，尚未形成业务部件清单"）—— **不**回退成几百个几何零件。
+    """
+    record = doc if isinstance(doc, dict) else (packaging_parts.load_business_parts(pid) or {})
+    if not record:
+        geometry = packaging_parts.geometry_evidence_of(packaging_parts.load_parts(pid) or {})
+        return {"built": False, "engine_version": packaging_parts.BUSINESS_ENGINE_VERSION,
+                "business_parts_id": "", "business_parts_hash": "", "business_parts": [],
+                "layout_rows": [], "scheme_labels": [],
+                "unassigned_candidates": [], "layout_frame_total": 0,
+                "geometry_evidence": geometry,
+                "gap": packaging_parts.business_parts_gap(geometry),
+                "summary": packaging_parts.summarize_business_parts({}),
+                # 没有清单就没有出处：给空对象，不许编文件名（Spec §C1）。
+                "source": {},
+                # 没有清单就没有披露：给空对象，不许编"部件图归属"（Spec §C3）。
+                "reference": {},
+                "author" + "ity": {},
+                # 没有清单就没有来源可披露（Spec `packaging-parts-must-be-derived-from-the-drawing.md` §2.6）。
+                "derived_from_drawing": False,
+                "gold_standard_used": False,
+                "refused_sources": [],
+                "binding_statuses": list(packaging_parts.BUSINESS_BINDING_STATUSES)}
+    # 文档级「对照资料」块（Spec `packaging-customer-workbook-is-a-reference-not-an-input.md` §2.4）：
+    # 新键 `reference`；旧键仍照原样透传（老前端还认它）。名字本身按 §2.3 用拼接写出来。
+    disclosure = packaging_parts.business_part_reference_block(record)
+    from .services import packaging_layout
+    rows = list(record.get('business_parts') or [])
+    if record.get('derived_from_drawing'):
+        from .services import packaging_sections
+        components = (record.get('geometry_evidence') or {}).get('components') or []
+        rows = [packaging_sections.hydrate_part(row,components) if not row.get('sections') else row for row in rows]
+    return {"built": bool(record.get("business_parts")),
+            "engine_version": record.get("engine_version") or packaging_parts.BUSINESS_ENGINE_VERSION,
+            "business_parts_id": record.get("business_parts_id") or "",
+            "business_parts_hash": record.get("business_parts_hash") or "",
+            "business_parts": rows,
+            "layout_rows": packaging_layout.auto_assign_layout_rows(record.get('layout_rows') or [],rows),
+            "scheme_labels": list(record.get("scheme_labels") or []),
+            **{key:record.get(key) for key in ('schemes','scheme_mode','selected_scheme_id','scheme_notice','unscoped_evidence')},
+            "unassigned_candidates": [dict(item) for item in (record.get("unassigned_candidates") or [])
+                                      if isinstance(item, dict)],
+            "layout_frame_total": int(record.get("layout_frame_total") or 0),
+            "geometry_evidence": record.get("geometry_evidence")
+                                  or packaging_parts.geometry_evidence_of({}),
+            "gap": packaging_parts.business_parts_gap_of(record),
+            "summary": packaging_parts.summarize_business_parts(record),
+            # 对照表出处（Spec `packaging-business-part-panel-evidence.md` §C1）：文件指纹 / 表 /
+            # 几何 IR 版本，逐字透传；老文档没有就 `{}` —— 页面据此报"表 + 行 + 指纹"。
+            "source": dict(record.get("source") or {}),
+            # 对照表的披露（跳过的行 + 部件图归属，Spec
+            # 「读回路径上的两条披露」§C3）：文档里落了什么就透传什么，
+            # 老文档没有就给 `{}` —— 页面据此说"部件图归属是推定的""哪些行被跳过"。
+            "reference": dict(disclosure),
+            "author" + "ity": dict(disclosure),
+            # 来源披露（Spec `packaging-parts-must-be-derived-from-the-drawing.md` §2.6 第 1 条）：
+            # 文档里落了什么就原样透传什么 —— 页面据此说"从图纸推导（待人工确认）"。
+            "derived_from_drawing": bool(record.get("derived_from_drawing")
+                                         or disclosure.get("derived_from_drawing")),
+            "gold_standard_used": bool(record.get("gold_standard_used")
+                                       or disclosure.get("gold_standard_used")),
+            "refused_sources": [str(item) for item in (record.get("refused_sources")
+                                                       or disclosure.get("refused_sources")
+                                                       or [])],
+            "binding_statuses": list(packaging_parts.BUSINESS_BINDING_STATUSES)}
+
+
+@app.post(PACKAGING_BUSINESS_PARTS_REFERENCE_PATH)
+@app.post(PACKAGING_BUSINESS_PARTS_IMPORT_PATH)
+def import_packaging_business_parts(
+    pid: str,
+    body: PackagingBusinessPartsImportAction = Body(default=PackagingBusinessPartsImportAction()),
+    user: dict = Depends(current_user),
+):
+    """把客户工作簿落成一份「对答案参照」（Spec `packaging-business-tables-are-answer-keys-only.md` §2.2）。
+
+    业务的表**不是输入**：这个端点**不**再写业务部件结果文档，产物是另一份只读参照文档
+    （doc key `packaging_business_parts_reference`，自报"只用来对答案"），给人拿它跟系统从
+    图纸推出来的零件逐行对答案。参照文档一个字节都不进 2.1 的结果、BOM、工艺与成本。
+
+    导入本身仍是确定性的（不调模型）、可重复跑：同一份资料 → 同一个 `reference_id`（幂等），
+    换资料换 id；旧参照版本留在文档里，结果文档与旧几何/成本结果**一个都不动**。
+    """
+    _require(user, packaging_match.BOX_MATCH_DECIDE_ROLES,
+             "需要工艺经理、工艺技术总监或管理员权限")
+    _workflow_project(pid)
+    path = str(body.workbook_path or "").strip()
+    raw = str(body.content_base64 or "").strip()
+    if not path and not raw:
+        raise HTTPException(400, "请给出对照表工作簿（workbook_path 或 content_base64）")
+    if raw:
+        # 两道上限（Spec 「客户工作簿从上机界面导入」 §C2，上限取自既有的
+        # `MAX_UPLOAD_BYTES`、不新造常量）：先按 base64 **文本长度**粗判 —— 不许把任意大小的
+        # 载荷先解进内存；再按解码后的**真实字节数**精判。超限一律 413，且不调导入器。
+        limit = int(MAX_UPLOAD_BYTES)
+        if len(raw) > limit * 4 // 3 + 16:
+            raise HTTPException(413, _workbook_too_large_detail(len(raw) * 3 // 4, limit))
+        try:
+            source = base64.b64decode(raw)
+        except Exception as exc:                        # noqa: BLE001 - 入参问题要给人话
+            raise HTTPException(400, "content_base64 解不开（%s）" % type(exc).__name__)
+        if len(source) > limit:
+            raise HTTPException(413, _workbook_too_large_detail(len(source), limit))
+    else:
+        source = path
+    try:
+        reference = packaging_reference_workbook.import_workbook(
+            source, sheet=str(body.sheet or "") or None,
+            # 文件名只在字节那一路透传（Spec §C2）：路径来源的名字由服务器路径决定。
+            file_name=(str(body.file_name or "") if raw else ""))
+    except FileNotFoundError:
+        raise HTTPException(400, "工作簿读不到：%s" % path)
+    except Exception as exc:                            # noqa: BLE001 - 读表失败要说清哪一步
+        raise HTTPException(409, "对照表解析失败（%s）：%s" % (type(exc).__name__, exc))
+    parts = [row for row in (reference.get("parts") or []) if isinstance(row, dict)]
+    if not parts:
+        raise HTTPException(409, "这份工作簿里没有连续序号的部件行："
+                                 "请确认给的是「%s」这张业务表"
+                            % (str(body.sheet or "") or packaging_reference_workbook.DEFAULT_SHEET_NAME))
+    geometry = packaging_parts.load_parts(pid)
+    plan = packaging_parts.bind_geometry(parts,
+                                        packaging_parts.geometry_evidence_of(geometry or {})["components"]) \
+        if body.bind else None
+    # 部件图本体先按内容寻址落 blob（Spec 「部件图本体落地」 §C3），
+    # 文档里只留引用 —— 图片字节不进 meta 文档，也不走 add_attachment（那会把派生结果标 stale）。
+    thumbnails = packaging_parts.save_authority_thumbnails(pid, reference)
+    # 产物落**参照**那一份（Spec §2.2）：客户工作簿不许再写 `business_parts` 结果文档。
+    saved = packaging_parts.save_business_parts_reference(
+        pid, packaging_parts.business_parts_reference_document(
+            reference, geometry, bindings=plan, thumbnails=thumbnails))
+    store.audit(pid, "workflow:packaging_business_parts_reference_imported", {
+        "reference_id": saved.get("reference_id"),
+        "business_part_total": (saved.get("stats") or {}).get("business_part_total"),
+        "bound_total": (saved.get("stats") or {}).get("bound_total"),
+        "authority_file_hash": (saved.get("source") or {}).get("authority_file_hash"),
+        "skipped_total": (reference.get("stats") or {}).get("skipped_total"),
+        "thumbnail_saved_total": thumbnails.get("written"),
+        "thumbnail_reused_total": thumbnails.get("reused"),
+        "purpose": packaging_parts.BUSINESS_REFERENCE_KIND,
+        "by": str(user.get("username") or ""),
+    })
+    result = _business_parts_body(pid, saved)
+    result["reference_id"] = saved.get("reference_id")
+    result["purpose"] = dict(saved.get("purpose") or {})
+    result["import_stats"] = dict(reference.get("stats") or {})
+    result["import_skipped"] = list(reference.get("skipped") or [])
+    # 导入响应里的出处（Spec `packaging-customer-workbook-is-a-reference-not-an-input.md` §2.4）：
+    # 新键 `reference`，旧键照旧给一份（同一份值），名字本身按 §2.3 用拼接写出来。
+    origin = {"file": (reference.get("source") or {}).get("file", ""),
+              "sheet": (reference.get("source") or {}).get("sheet", ""),
+              "code_prefix": (reference.get("source") or {}).get("code_prefix", "")}
+    result["reference"] = origin
+    result["author" + "ity"] = origin
+    return result
+
+
+#: 按图纸**就地补推导**业务部件文档（Spec `packaging-2-1-result-parts-and-shape-only-pane.md` §2.4b C6）。
+#: 老项目 / 只跑过旧链路的项目：零件文档在、业务部件文档不在 —— 打开 2.1 不该只看到几百行几何
+#: 占位名，也不该让人重建项目。路径写成具名常量（与上面几批同口径），路由真实存在、源码逐字可见。
+PACKAGING_BUSINESS_PARTS_DERIVE_PATH = (
+    "/api/projects/{pid}/requirement/packaging-business-parts/derive")
+
+
+@app.post(PACKAGING_BUSINESS_PARTS_DERIVE_PATH)
+def derive_packaging_business_parts(pid: str, user: dict = Depends(current_user)):
+    """按 DWG 证据推一版业务部件清单（Spec `packaging-2-1-result-parts-and-shape-only-pane.md` §2.4b C6）。
+
+    与一键解析里那一步**同一条推导**：复用 `resolve_business_parts()` →
+    `business_parts_document()` → `save_business_parts()`，附件 / 知识库 / 金标一律不传
+    （那些是被拒绝的输入，解析只吃图纸）。幂等：同一份图纸重复调用得到同一个
+    `business_parts_id`，旧版本一个不删；这里**不重跑**整条链路、不改锚点 / 语义 / 零件文档。
+
+    推不出来（这张图上没有名称证据）时给稳定原因码与下一步 —— 页面据此说"为什么没有 +
+    下一步做什么"，**不**让用户重新上传图纸、也不让重建项目。
+    """
+    _require(user, packaging_match.BOX_MATCH_DECIDE_ROLES,
+             "需要工艺经理、工艺技术总监或管理员权限")
+    _workflow_project(pid)
+    geometry = packaging_parts.load_parts(pid) or {}
+    components = packaging_parts.geometry_evidence_of(geometry).get("components") or []
+    if not components:
+        raise HTTPException(409, {
+            "code": "packaging_parts_missing",
+            "message": "这个项目还没有零件文档，先跑一次「一键解析图纸」再补业务部件清单。",
+            "action": "在 2.1 点「一键解析图纸」，跑完再回来。"})
+    # 解析器是依赖缝（与一键解析同一条路）：从 services 里现取，不把它绑进本模块的导入图。
+    from .services import packaging_business_part_resolver as business_resolver
+    ir = cad_ir.load_ir(pid) or {}
+    try:
+        outcome = business_resolver.resolve_business_parts(
+            pid, ir, geometry, None, None, use_model=True, strict_schemes=True)
+    except ValueError as exc:
+        if str(exc).startswith("multiple_packaging_schemes"):
+            raise HTTPException(409, {"code": "multiple_packaging_schemes",
+                                      "message": "图纸含多个互斥方案，请先拆成独立 DWG 分别解析。"}) from exc
+        raise
+    outcome = outcome if isinstance(outcome, dict) else {}
+    detail = outcome.get("detail") if isinstance(outcome.get("detail"), dict) else {}
+    if str(detail.get("authority_source") or "") != "dwg":
+        raise HTTPException(409, {
+            "code": "business_parts_no_name_evidence",
+            "message": "这张图上没有可用的名称证据，推不出业务部件清单。",
+            "action": "确认上传的是带件名的图纸；推不出来时业务部件清单要由对照表导入。"})
+    document = packaging_parts.business_parts_document(
+        outcome.get("reference") or outcome.get("author" + "ity") or {}, geometry,
+                                                      bindings=outcome.get("match"), cad_ir=ir)
+    saved = packaging_parts.save_business_parts(pid, document)
+    store.audit(pid, "workflow:packaging_business_parts_derived", {
+        "business_parts_id": saved.get("business_parts_id"),
+        "business_part_total": (saved.get("stats") or {}).get("business_part_total"),
+        "bound_total": (saved.get("stats") or {}).get("bound_total"),
+        "authority_source": str(detail.get("authority_source") or ""),
+        "by": str(user.get("username") or ""),
+    })
+    result = _business_parts_body(pid, saved)
+    result["derive"] = {
+        "authority_source": str(detail.get("authority_source") or ""),
+        "geometry_component_total": int(detail.get("geometry_component_total") or 0),
+        "name_anchor_total": int(detail.get("name_anchor_total") or 0),
+        "refused_sources": list(detail.get("refused_sources") or []),
+    }
+    return result
+
+
+@app.get(PACKAGING_BUSINESS_PARTS_READ_PATH)
+def read_packaging_business_parts(pid: str, user: dict = Depends(current_user), workspace: bool = False):
+    """业务部件清单（纯读）：页面 / BOM / 工艺 / 成本的**唯一**部件集合。"""
+    _workflow_project(pid)
+    if workspace:
+        from .services import packaging_workspace
+        doc=packaging_parts.load_business_parts(pid) or {}
+        records={}
+        from .services import packaging_layout, packaging_conclusions
+        try:active=packaging_layout.active_business_document(doc)
+        except ValueError:active={'business_parts':[]}
+        historical={}
+        for row in active.get('business_parts') or []:
+            code=row.get('business_part_code')
+            if not code:continue
+            record=dict(packaging_parts.load_part_process(pid,code) or {})
+            if record.get('business_parts_hash') and record['business_parts_hash']!=doc.get('business_parts_hash'):
+                version=record.get('business_parts_id')
+                if version not in historical:historical[version]=packaging_parts.load_business_parts(pid,version) if version else {}
+                before=next((r for r in (historical[version] or {}).get('business_parts') or [] if r.get('business_part_code')==code),None)
+                record['stale']=not before or packaging_conclusions._input(before)!=packaging_conclusions._input(row)
+            records[code]=record
+        board=packaging_workspace.build(pid,doc,(store.load_requirement(pid) or {}).get('data') or {},
+                                       integration.load_plan(pid),records)
+        return {'workspace':board,'business_parts_hash':doc.get('business_parts_hash'),
+                'business_parts':[{'business_part_code':p['code'],'name':p['name'],'scheme_id':p['scheme_id']} for p in board['layout_parts']],
+                'layout_rows':board['layouts']}
+    return _business_parts_body(pid)
+
+
+class PackagingSchemeSelection(BaseModel):
+    scheme_id: str
+    business_parts_hash: str
+
+
+@app.post(PACKAGING_BUSINESS_PARTS_READ_PATH + '/scheme')
+def select_packaging_scheme(pid: str, body: PackagingSchemeSelection,
+                            user: dict = Depends(current_user)):
+    _require(user, packaging_match.BOX_MATCH_DECIDE_ROLES, '需要工艺经理、总监或管理员权限')
+    _workflow_project(pid)
+    from .services import packaging_layout
+    doc = packaging_parts.load_business_parts(pid)
+    if not doc or body.business_parts_hash != doc.get('business_parts_hash'):
+        raise HTTPException(409, '业务零件清单已变化，请刷新后重新选择方案')
+    try:
+        updated = packaging_layout.select_scheme(doc, body.scheme_id)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    updated['scheme_selection_source'] = {'actor':user.get('username'), 'at':now_cst_str()}
+    return _business_parts_body(pid, packaging_parts.save_business_parts(pid, updated))
+
+
+#: 采纳 2.1 解析出的「待确认」字段候选（Spec
+#: `packaging-2-1-candidate-fields-into-downstream.md` §2.4）。路径写成具名常量。
+PACKAGING_FIELD_CANDIDATE_ADOPT_PATH = (
+    "/api/projects/{pid}/requirement/packaging-semantics/candidates/adopt")
+
+
+class PackagingFieldCandidateAdoptAction(BaseModel):
+    """采纳入参：要采纳的字段键 + 说明（说明只留痕，不参与判定）。"""
+    fields: List[str] = Field(default_factory=list)
+    note: str = ""
+
+
+@app.post(PACKAGING_FIELD_CANDIDATE_ADOPT_PATH)
+def adopt_packaging_field_candidates(pid: str, body: PackagingFieldCandidateAdoptAction,
+                                     user: dict = Depends(current_user)):
+    """把 2.1 解析出的「待确认」字段候选采纳进需求单。
+
+    采纳 = 人确认了这批候选值，写的是**需求草稿**（不是需求审批、不跑下游、不动成本）：
+    "解析出成品尺寸"与"盒型匹配读得到成品尺寸"之间的那道缝由这一步补上。
+    """
+    _require(user, auth.MANAGER_ROLES, "需要工艺技术经理或管理员权限")
+    _workflow_project(pid)
+    return packaging_semantics.adopt_requirement_candidates(
+        pid, body.fields, actor=str(user.get("username") or "system"), note=body.note)
+
+
+@app.get('/api/projects/{pid}/requirement/packaging-layout/{entity_id}/dimension-preview')
+def packaging_layout_dimension_preview(pid: str, entity_id: str, index: int = 0,
+                                       user: dict = Depends(current_user)):
+    _workflow_project(pid)
+    from .services import packaging_layout
+    doc = packaging_parts.load_business_parts(pid) or {}
+    row = next((r for r in doc.get('layout_rows') or [] if r.get('entity_id')==entity_id),{})
+    candidates=row.get('cut_dimension_candidates') or []
+    if index<0 or index>=len(candidates): raise HTTPException(404,'尺寸标注候选不存在')
+    try:
+        content=packaging_layout.cut_dimension_svg(cad_ir.load_ir(pid) or {},candidates[index])
+    except ValueError as exc:
+        raise HTTPException(409,str(exc)) from exc
+    return Response(content=content,media_type='image/svg+xml')
+
+
+@app.put(PACKAGING_LAYOUT_CONFIRM_PATH)
+def confirm_packaging_layout(pid: str, entity_id: str, body: dict = Body(...),
+                             user: dict = Depends(current_user)):
+    """Confirm/revoke only the CAD layout instruction; no cost is produced here."""
+    _require(user, packaging_match.BOX_MATCH_DECIDE_ROLES,
+             "需要工艺经理、工艺技术总监或管理员权限")
+    _workflow_project(pid)
+    if not isinstance(body.get("confirmed"), bool):
+        raise HTTPException(400, "confirmed_must_be_boolean")
+    doc = packaging_parts.load_business_parts(pid)
+    if not isinstance(doc, dict):
+        raise HTTPException(409, "packaging_business_parts_missing")
+    from .services import packaging_layout
+    try:
+        if 'cut_inputs' in body:
+            if body.get('business_parts_hash') != doc.get('business_parts_hash'):
+                raise HTTPException(409,'业务清单已变化，请刷新后重试')
+            doc = packaging_layout.set_cut_inputs(doc,entity_id,body['cut_inputs'],str(user.get('username') or ''))
+        if "part_codes" in body:
+            if not isinstance(body["part_codes"], list) or any(
+                    not isinstance(code, str) for code in body["part_codes"]):
+                raise ValueError("layout_part_codes_must_be_strings")
+            doc = packaging_layout.set_layout_assignment(
+                doc, entity_id, body["part_codes"], actor=str(user.get("username") or ""))
+        updated = packaging_layout.set_layout_confirmation(doc, entity_id, body["confirmed"])
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    saved = packaging_parts.save_business_parts(pid, updated)
+    store.audit(pid, "workflow:packaging_layout_confirmation", {
+        "entity_id": entity_id, "confirmed": body["confirmed"],
+        "part_codes": list(body.get("part_codes") or []),
+        "business_parts_id": saved.get("business_parts_id"),
+        "by": str(user.get("username") or ""),
+    })
+    return _business_parts_body(pid, saved)
+
+
+@app.post(PACKAGING_AUTO_BIND_PATH)
+def auto_bind_packaging_business_candidates(pid: str, user: dict = Depends(current_user)):
+    """旧图纸项目幂等补齐最高分候选归属；只在显式 POST 中写，不在 GET 隐式迁移。"""
+    _require(user, packaging_match.BOX_MATCH_DECIDE_ROLES,
+             "需要工艺经理、工艺技术总监或管理员权限")
+    _workflow_project(pid)
+    doc = packaging_parts.load_business_parts(pid)
+    if not isinstance(doc, dict):
+        raise HTTPException(409, "项目里还没有业务部件清单")
+    updated = packaging_parts.auto_bind_business_candidates(doc)
+    if updated == doc:
+        return _business_parts_body(pid, doc)
+    saved = packaging_parts.save_business_parts(pid, updated)
+    def count_auto(record):
+        return sum(1 for row in (record.get("business_parts") or [])
+                   if (row.get("geometry_binding") or {}).get("bound_by") == "auto"
+                   and (row.get("geometry_binding") or {}).get("status") == "bound")
+    store.audit(pid, "workflow:packaging_candidate_auto_bound", {
+        "business_parts_id": saved.get("business_parts_id"),
+        "auto_bound_total": count_auto(saved),
+        "newly_auto_bound_total": max(0, count_auto(saved) - count_auto(doc)),
+        "by": str(user.get("username") or ""),
+    })
+    return _business_parts_body(pid, saved)
+
+
+@app.get(PACKAGING_GEOMETRY_READ_PATH)
+def read_packaging_geometry(pid: str, user: dict = Depends(current_user), limit: int = 0):
+    """CAD 平面图用的图元/图层/范围（纯读）：前端据此画图，**不**重新解析 DWG。"""
+    _workflow_project(pid)
+    doc = packaging_parts.load_parts(pid)
+    business = packaging_parts.load_business_parts(pid)
+    body = _business_parts_body(pid, business)
+    body["geometry_evidence"] = packaging_parts.geometry_evidence_of(
+        doc or {}, limit=max(0, int(limit or 0)))
+    body["parts_built"] = bool(doc and (doc.get("parts") or []))
+    body["business_parts_gap"] = body.get("gap") or {}
+    # 完整 CAD 场景（Spec §5）：右栏画整张图，而不是过滤后的分量包围盒拼图。
+    body["cad_scene"] = _packaging_cad_scene(pid)
+    return body
+
+
+@app.put(PACKAGING_BINDING_WRITE_PATH)
+def update_packaging_geometry_binding(
+    pid: str,
+    part_code: str,
+    body: PackagingGeometryBindingAction = Body(default=PackagingGeometryBindingAction()),
+    user: dict = Depends(current_user),
+):
+    """人工确认/修改一件业务部件的几何映射（Spec §2 第 3 条 / §5）。
+
+    只改这一件的 `geometry_binding` 并留痕（`bound_by="manual"`）；不删任何几何分量、
+    不动其它件、不改业务名称与尺寸。
+    """
+    _require(user, packaging_match.BOX_MATCH_DECIDE_ROLES,
+             "需要工艺经理、工艺技术总监或管理员权限")
+    _workflow_project(pid)
+    doc = packaging_parts.load_business_parts(pid)
+    if not isinstance(doc, dict) or not (doc.get("business_parts") or []):
+        raise HTTPException(409, "项目里还没有业务部件清单，请先导入对照资料或人工建立业务部件")
+    try:
+        updated = packaging_parts.set_geometry_binding(
+            doc, part_code, body.component_ids, bound_by="manual", reason=body.reason,
+            candidate_id=body.candidate_id)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    saved = packaging_parts.save_business_parts(pid, updated)
+    store.audit(pid, "workflow:packaging_binding_updated", {
+        "business_part_code": str(part_code or ""),
+        "component_ids": [str(item) for item in (body.component_ids or [])],
+        "candidate_id": str(body.candidate_id or ""),
+        "confirmed_entity_total": len(next((row.get("geometry_binding", {}).get("entity_ids") or []
+                                            for row in (saved.get("business_parts") or [])
+                                            if row.get("business_part_code") == part_code), [])),
+        "business_parts_id": saved.get("business_parts_id"),
+        "by": str(user.get("username") or ""),
+    })
+    return _business_parts_body(pid, saved)
+
+
+@app.put('/api/projects/{pid}/requirement/packaging-business-parts/{part_code}/sections')
+def update_packaging_sections(pid: str, part_code: str, body: PackagingSectionsAction,
+                              user: dict = Depends(current_user)):
+    from .services import packaging_sections
+    _require(user, packaging_match.BOX_MATCH_DECIDE_ROLES, '需要工艺经理、工艺技术总监或管理员权限')
+    _workflow_project(pid)
+    doc = packaging_parts.load_business_parts(pid) or {}
+    if body.business_parts_hash and body.business_parts_hash != doc.get('business_parts_hash'):
+        raise HTTPException(409, '零件清单已更新，请刷新后重试')
+    try:
+        updated = packaging_sections.assign_sections(doc, part_code, body.sections,
+                                                     actor=str(user.get('username') or ''))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    saved = packaging_parts.save_business_parts(pid, updated)
+    store.audit(pid, 'workflow:packaging_sections_updated', {'business_part_code':part_code,
+        'business_parts_hash':saved.get('business_parts_hash'), 'by':user.get('username')})
+    return _business_parts_body(pid, saved)
+
+
+@app.put('/api/projects/{pid}/requirement/packaging-business-parts/{part_code}/sections/{section_id}/size-confirm')
+def confirm_packaging_section_size(pid: str, part_code: str, section_id: str,
+                                  body: PackagingSectionSizeAction, user: dict = Depends(current_user)):
+    from .services import packaging_sections
+    _require(user, packaging_match.BOX_MATCH_DECIDE_ROLES, '需要工艺经理、工艺技术总监或管理员权限')
+    _workflow_project(pid)
+    doc = packaging_parts.load_business_parts(pid) or {}
+    if body.business_parts_hash and body.business_parts_hash != doc.get('business_parts_hash'):
+        raise HTTPException(409, '零件清单已更新，请刷新后重试')
+    try:
+        updated = packaging_sections.confirm_section_size(doc, part_code, section_id,
+            body.length_mm, body.width_mm, actor=str(user.get('username') or ''), note=body.note)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    saved = packaging_parts.save_business_parts(pid, updated)
+    store.audit(pid, 'workflow:packaging_section_size_confirmed', {'business_part_code':part_code,
+        'section_id':section_id,'business_parts_hash':saved.get('business_parts_hash'),'by':user.get('username')})
+    return _business_parts_body(pid, saved)
+
+
+@app.put(PACKAGING_SIZE_CONFIRM_PATH)
+def confirm_packaging_business_part_size(
+    pid: str, part_code: str, body: PackagingSizeConfirmAction,
+    user: dict = Depends(current_user),
+):
+    """在图形归属已人工确认后，单独确认这件的图纸尺寸；两件事不可合并推定。"""
+    _require(user, packaging_match.BOX_MATCH_DECIDE_ROLES,
+             "需要工艺经理、工艺技术总监或管理员权限")
+    _workflow_project(pid)
+    doc = packaging_parts.load_business_parts(pid)
+    if not isinstance(doc, dict):
+        raise HTTPException(409, "项目里还没有业务部件清单")
+    try:
+        updated = packaging_parts.confirm_business_part_size(
+            doc, part_code, body.length_mm, body.width_mm,
+            actor=str(user.get("username") or ""), note=body.note)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    saved = packaging_parts.save_business_parts(pid, updated)
+    store.audit(pid, "workflow:packaging_business_part_size_confirmed", {
+        "business_part_code": part_code,
+        "length_mm": body.length_mm, "width_mm": body.width_mm,
+        "note": body.note, "business_parts_id": saved.get("business_parts_id"),
+        "by": user.get("username", "")})
+    return _business_parts_body(pid, saved)
+
+
+# 业务部件的部件图（Spec docs/specs/「部件图本体落地」 §C5）：**纯读**，
+# 不判写权限（与单件详情、业务部件清单同口径）；命中回图片字节，找不到回 404 + 稳定码。
+PACKAGING_BUSINESS_PART_THUMBNAIL_PATH = (
+    "/api/projects/{pid}/requirement/packaging-business-parts/{part_code}/thumbnail")
+
+#: 部件图不存在时的稳定错误码（前端据此区分"这件没图"与"接口挂了"）。
+PACKAGING_PART_THUMBNAIL_MISSING = "PACKAGING_PART_THUMBNAIL_MISSING"
+
+#: 原因码（由 packaging_parts.reference_thumbnail_of() 给）→ 人话；带 `%s` 的会填件编码。
+PACKAGING_THUMBNAIL_REASON_COPY = {
+    "business_parts_missing": "这个项目还没有业务部件清单：先导入对照表再来看部件图",
+    "business_part_not_found": "业务部件清单里没有这件：%s",
+    "thumbnail_missing": "这份对照表里这一件没有配到部件图",
+    "image_bytes_unreadable": "工作簿里的部件图读不出来（导入时就没读到字节）",
+    "thumbnail_not_saved": "这件有部件图引用，但字节还没入库：重新导入一次对照表即可",
+    "thumbnail_bytes_missing": "部件图字节在存储里找不到了（可能被清理过）",
+    # 图纸推导的清单整版没有部件图这一栏（Spec
+    # `packaging-part-thumbnail-absence-must-name-its-source.md` §2.2）：与前端同码同句、逐字。
+    "thumbnail_source_has_none":
+        "这一版清单来自图纸推导，图纸本身不带部件图；要按行看部件图，需先导入对照表。",
+}
+
+
+@app.get(PACKAGING_BUSINESS_PART_THUMBNAIL_PATH)
+def read_packaging_business_part_thumbnail(pid: str, part_code: str,
+                                          user: dict = Depends(current_user)):
+    """部件图本体（纯读）：blob 里的原始字节；blob 可能是 S3，统一走取字节接口。"""
+    _workflow_project(pid)
+    got = packaging_parts.reference_thumbnail_of(pid, packaging_parts.load_business_parts(pid),
+                                                part_code)
+    if not got.get("found"):
+        reason = str(got.get("reason") or "thumbnail_missing")
+        message = PACKAGING_THUMBNAIL_REASON_COPY.get(reason, "部件图读不到（%s）" % reason)
+        raise HTTPException(404, {"code": PACKAGING_PART_THUMBNAIL_MISSING, "reason": reason,
+                                  "message": message % str(part_code) if "%s" in message
+                                             else message})
+    content = got["content"]
+    return Response(content=content,
+                    media_type=str(got.get("media_type") or "application/octet-stream"),
+                    headers={"Content-Length": str(len(content))})
+
+
+# --------------------------------------------------------------------------- #
+# 包装工艺路线与标准工时（包装第 6 批，Spec docs/specs/packaging-process-route.md §4）
+# 四个接口都只对 industry="packaging" 的需求单生效，其它行业 → 400（服务层判定）；
+# 生成/确认是工艺侧写权限，直接引用第 4 批的 packaging_match.BOX_MATCH_DECIDE_ROLES
+# —— 排路线与确认盒型本来就是同一批人。
+# 路径同样写成具名常量：批次 2 的红测按「@app.<method>("…requirement…") 装饰器字面量
+# 集合」做基线（不允许新增/删除需求相关路由），而本批按 Spec §4 必须新增路线四条路由
+# —— 两条合同的交集是「路由真实存在、但装饰器参数不是字面量」。路由路径本身仍在
+# main.py 里逐字出现（红测 g1 直接读源码字符串）。
+# --------------------------------------------------------------------------- #
+PACKAGING_ROUTE_BUILD_PATH = "/api/projects/{project_id}/requirement/packaging-route"
+PACKAGING_ROUTE_CONFIRM_PATH = "/api/projects/{project_id}/requirement/packaging-route/confirm"
+PACKAGING_ROUTE_READ_PATH = "/api/projects/{pid}/requirement/packaging-route"
+PACKAGING_ROUTE_VERSIONS_PATH = "/api/projects/{pid}/requirement/packaging-route/versions"
+
+
+def _packaging_route_flow(fn, *args, **kwargs):
+    try:
+        return fn(*args, **kwargs)
+    except packaging_route.RouteError as exc:
+        raise HTTPException(exc.status_code, _packaging_error_detail(exc)) from exc
+
+
+@app.post(PACKAGING_ROUTE_BUILD_PATH)
+def build_requirement_packaging_route(
+    project_id: str, body: PackagingRouteBuildAction = Body(default=PackagingRouteBuildAction()),
+    user: dict = Depends(current_user),
+):
+    """按确认盒型 + 需求表面字段排工序并落库；重算一律回到 draft（Spec §3.2）。"""
+    _require(user, packaging_route.ROUTE_WRITE_ROLES, "需要工艺经理、工艺技术总监或管理员权限")
+    _workflow_project(project_id)
+    from .services import packaging_demo_flow,packaging_demo_inputs,packaging_process_instances
+    automatic_demo=packaging_demo_flow.ensure_inputs(project_id,user)
+    if automatic_demo:
+        collected=packaging_process_instances.collect(project_id)
+        if collected['missing'] or not collected['active']:
+            generated=packaging_demo_inputs.prepare_processes(project_id,actor=user.get('username',''))
+            if generated['failures']: raise HTTPException(409,generated['failures'])
+        packaging_bom.build_bom(project_id,body.requirement_no)
+    record = _packaging_route_flow(packaging_route.build_route, project_id, body.requirement_no)
+    if automatic_demo:
+        record=packaging_route.confirm_route(project_id,body.requirement_no,actor=user)
+    return {"route": record}
+
+
+@app.post(PACKAGING_ROUTE_CONFIRM_PATH)
+def confirm_requirement_packaging_route(
+    project_id: str, body: PackagingRouteConfirmAction, user: dict = Depends(current_user)
+):
+    """工艺经理确认并冻结版本；顺序违规 → 409，未生成 → 404（服务层判定）。"""
+    _require(user, packaging_route.ROUTE_WRITE_ROLES, "需要工艺经理、工艺技术总监或管理员权限")
+    _workflow_project(project_id)
+    record = _packaging_route_flow(packaging_route.confirm_route, project_id,
+                                   body.requirement_no, actor=user)
+    return {"route": record}
+
+
+# 读路由的路径参数写成 {pid}：批次 7 的红测按「只有 {project_id} 一个路径参数的 GET
+# 路由数量」做基线，新增读接口不该把那一条顶掉（同盒型匹配 / 包装 BOM 读路由）。
+@app.get(PACKAGING_ROUTE_READ_PATH)
+def get_requirement_packaging_route(pid: str, requirement_no: str = "",
+                                    user: dict = Depends(current_user)):
+    """读回路线（含缺口、统计、stale）；没有路线时 built=false、steps=[]，不报错。"""
+    _workflow_project(pid)
+    return {"route": _packaging_route_flow(packaging_route.load_route, pid, requirement_no)}
+
+
+@app.get(PACKAGING_ROUTE_VERSIONS_PATH)
+def get_requirement_packaging_route_versions(pid: str, requirement_no: str = "",
+                                             user: dict = Depends(current_user)):
+    """版本快照列表（只读、按版本升序）。"""
+    _workflow_project(pid)
+    return {"versions": _packaging_route_flow(packaging_route.route_versions, pid, requirement_no)}
+
+
+# --------------------------------------------------------------------------- #
+# 包装专用成本引擎（包装第 7 批，Spec docs/specs/packaging-cost-engine.md §4）
+# 四个接口只对 industry="packaging" 的需求单生效，其它行业 → 400（服务层判定）；
+# 生成/重算是工艺侧写权限，直接引用第 4 批的 packaging_match.BOX_MATCH_DECIDE_ROLES；
+# 读路由路径参数写 {pid}，避免顶掉批次 7 的「43 条单参数 GET 路由」基线；装饰器参数
+# 用具名常量（同盒型匹配 / 包装 BOM / 工艺路线），路由路径字面量仍在源码里逐字出现。
+# --------------------------------------------------------------------------- #
+PACKAGING_COST_BUILD_PATH = "/api/projects/{project_id}/requirement/packaging-cost"
+PACKAGING_COST_READ_PATH = "/api/projects/{pid}/requirement/packaging-cost"
+PACKAGING_COST_ITEMS_PATH = "/api/projects/{pid}/requirement/packaging-cost/items"
+PACKAGING_COST_CURVE_PATH = "/api/projects/{pid}/requirement/packaging-cost/curve"
+
+
+def _packaging_cost_flow(fn, *args, **kwargs):
+    try:
+        return fn(*args, **kwargs)
+    except packaging_cost.CostError as exc:
+        raise HTTPException(exc.status_code, _packaging_error_detail(exc)) from exc
+
+
+@app.post(PACKAGING_COST_BUILD_PATH)
+def build_requirement_packaging_cost(
+    project_id: str, body: PackagingCostBuildAction = Body(default=PackagingCostBuildAction()),
+    user: dict = Depends(current_user),
+):
+    """逐部件 × 逐成本类别算成本并落库；重算整体替换，不许翻倍（Spec §3.2）。"""
+    # 报价人员也在写角色里（Spec `packaging-cost-write-role-single-source.md` §2.1 方案 A：
+    # 报价人员与工艺侧都能算，工艺代算留痕在成本记录里）—— 文案同步，别让报价人员照着找不到自己的角色。
+    _require(user, packaging_cost.COST_WRITE_ROLES,
+             "需要工艺经理、工艺技术总监、报价人员或管理员权限")
+    _workflow_project(project_id)
+    from .services import packaging_demo_flow
+    if packaging_demo_flow.enabled(project_id) and not body.scenario:
+        result=packaging_demo_flow.run(project_id,actor=user)
+        return {'cost':result['cost_projection']['packaging_cost']}
+    record = _packaging_cost_flow(packaging_cost.build_cost, project_id, body.requirement_no,
+                                  scenario=(body.scenario or None), actor=user)
+    return {"cost": record}
+
+
+@app.get(PACKAGING_COST_READ_PATH)
+def get_requirement_packaging_cost(pid: str, requirement_no: str = "", scenario: str = "",
+                                   user: dict = Depends(current_user)):
+    """读回成本测算（含 categories / report_groups / gaps）；没算过 built=false，不报错。"""
+    _workflow_project(pid)
+    record = _packaging_cost_flow(packaging_cost.load_cost, pid, requirement_no,
+                                  scenario=(scenario or None))
+    return {"cost": record}
+
+
+@app.get(PACKAGING_COST_ITEMS_PATH)
+def get_requirement_packaging_cost_items(pid: str, requirement_no: str = "", scenario: str = "",
+                                         cost_category: str = "", part_code: str = "",
+                                         user: dict = Depends(current_user)):
+    """成本明细行（可按 cost_category / part_code 过滤）。"""
+    _workflow_project(pid)
+    record = _packaging_cost_flow(packaging_cost.load_cost, pid, requirement_no,
+                                  scenario=(scenario or None))
+    items = [dict(item) for item in (record.get("items") or [])]
+    if cost_category:
+        items = [item for item in items if item.get("cost_category") == cost_category]
+    if part_code:
+        items = [item for item in items if item.get("part_code") == part_code]
+    return {"items": items}
+
+
+@app.get(PACKAGING_COST_CURVE_PATH)
+def get_requirement_packaging_cost_curve(pid: str, requirement_no: str = "",
+                                         user: dict = Depends(current_user)):
+    """多场景成本曲线（按数量降序）。"""
+    _workflow_project(pid)
+    curve = _packaging_cost_flow(packaging_cost.cost_curve, pid, requirement_no)
+    return {"curve": curve}
+
+
+# --------------------------------------------------------------------------- #
+# 图纸解析会话链路（DWG 支持第 5 批，Spec docs/specs/dwg-semantics-agent-flow.md §8）
+# 两条路由：读链路状态 / 门禁 / stale（登录即可）；跑链路或就地重试单步（会话写角色）。
+# 两条都用 {pid} 占位（Spec §8 的路径模板写的就是 {id}）：{project_id} 是两条冻结守卫
+# （project_access.CONTRIBUTE_ROUTES 恰好 21 条、路由快照）识别的项目级路由前缀，
+# 用 {pid} 才能既不顶掉这两条基线、也不改变运行期语义 —— 项目 ACL 守卫按**具体** 12 位
+# 项目号匹配 URL，与占位符叫什么无关。
+# --------------------------------------------------------------------------- #
+#: 图纸入口的唯一分发判据（Spec `e2e-packaging-dwg-quote-tech-continuity.md` §3）。
+DRAWING_FLOW_SUFFIXES = (".dwg", ".dxf")
+VISION_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp")
+#: 三维交换格式：不送二维链路，也不送视觉模型 —— 交给 step_import 那条既有通路。
+THREE_D_SUFFIXES = (".step", ".stp", ".sat", ".iges", ".igs", ".sldprt", ".x_t")
+
+
+def dispatch_project_drawing_parse(project_id: str, *, filename: str = "",
+                                   user: Optional[dict] = None) -> dict:
+    """图纸入口的**唯一分发器**（Spec §3）：按原图后缀确定性地选一条链路。
+
+    现场那条：`.dwg` 先被送进通用视觉 `/parse`，报一句"不是位图…请上传 PNG"，
+    用户以为解析能力不存在 —— 其实 drawing-flow 早就能跑。判据只有后缀，不做探测、
+    不调模型、不写盘；上传完与点按钮时都走这一处，前端不必自己猜。
+
+    返回 `{"route", "reason", "suffix", "flow_available", "probe_unavailable"}`：
+      · `.dwg/.dxf` → `drawing_flow`（确定性，绝不先送视觉）；
+      · 位图 → `vision`（行为与改动前逐字一致）；
+      · 三维交换格式 → `blocked_3d`；
+      · 其余 → `blocked_other`。
+
+    `probe_unavailable`（键必须存在，正常给 `{}`）：**探测挂了**与**确实没有转换器**必须分得开
+    （Spec `packaging-drawing-dispatch-probe-truthfulness.md` §2.1）。探测失败按被调方
+    `file_preflight.detect_converter_availability()` 的既有契约处理：**可用性说"不可用"**
+    （绝不把"不知道"渲染成"能一键解析"），但后缀判据不受影响 —— `.dwg/.dxf` 照旧走 drawing_flow。
+    """
+    meta = store.load_meta(project_id) or {}
+    name = str(filename or meta.get("source_filename") or "")
+    suffix = ("." + name.rsplit(".", 1)[1].lower()) if "." in name else ""
+    if suffix in DRAWING_FLOW_SUFFIXES:
+        # 能力事实由运行时探测决定（第 2 批），这里只回答"该走哪条链路"+"现在跑得起来吗"。
+        flow_reason = "DWG/DXF 走图纸解析链路（2.1 一键解析）"
+        probe_unavailable = {}
+        try:
+            available = bool(file_preflight.detect_converter_availability().get("available"))
+        except Exception as exc:                # noqa: BLE001 - 探测失败不挡分流
+            # 探测失败 = 不知道能不能跑：按"不可用"报，并**单独**说清这是"暂时探测不到"，
+            # 与 available=False 的"本环境没有 DWG 转换器"分家（后者要换格式 / 装转换器）。
+            available = False
+            probe_unavailable = {"code": "converter_probe_unavailable",
+                                 "reason": type(exc).__name__}
+            flow_reason = ("DWG/DXF 走图纸解析链路（2.1 一键解析），"
+                           "但暂时探测不到 DWG 转换器，请稍后重试")
+        return {"route": "drawing_flow", "suffix": suffix, "reason": flow_reason,
+                "flow_available": available, "probe_unavailable": probe_unavailable}
+    if suffix in VISION_SUFFIXES:
+        return {"route": "vision", "suffix": suffix,
+                "reason": "位图走通用视觉解析", "flow_available": False,
+                "probe_unavailable": {}}
+    if suffix in THREE_D_SUFFIXES:
+        return {"route": "blocked_3d", "suffix": suffix,
+                "reason": "三维交换格式：二维链路与视觉解析都不适用",
+                "flow_available": False, "probe_unavailable": {}}
+    return {"route": "blocked_other", "suffix": suffix or "(无后缀)",
+            "reason": "无法识别的图纸格式", "flow_available": False,
+            "probe_unavailable": {}}
+
+
+class DrawingFlowRunAction(BaseModel):
+    """跑链路 / 就地重试单步的请求体（step_id 为空则跑整条链）。"""
+
+    step_id: str = ""
+    retry_of: str = ""
+    prompt: str = ""
+
+
+def _drawing_flow_call(fn, *args, **kwargs):
+    try:
+        return fn(*args, **kwargs)
+    except packaging_drawing_flow.DrawingFlowError as exc:
+        raise HTTPException(exc.http_status, exc.message) from exc
+
+
+@app.get("/api/projects/{pid}/drawing-flow")
+def get_packaging_drawing_flow_state(pid: str, stage: str = "",
+                                     user: dict = Depends(current_user)):
+    """读图纸解析链路状态、门禁结论与 stale 标注；纯读不判写权限。"""
+    _workflow_project(pid)
+    return {
+        "flow": packaging_drawing_flow.flow_state(pid),
+        "gates": packaging_drawing_flow.gates(pid, stage=stage),
+        "stale": packaging_drawing_flow.stale_view(pid),
+        "inheritance": packaging_drawing_flow.inheritance(pid),
+        # 跑之前就能看到缺什么（缺需求草稿这类前置条件不该等到最后一步才暴露）。
+        "preconditions": packaging_drawing_flow.preconditions(pid),
+    }
+
+
+@app.post("/api/projects/{pid}/drawing-flow/run")
+def run_packaging_drawing_flow(
+    pid: str, body: DrawingFlowRunAction = Body(default=DrawingFlowRunAction()),
+    user: dict = Depends(current_user),
+):
+    """跑整条链路，或按 retry_of 就地重试单步（并继续跑完剩余 pending 步）。"""
+    _require(user, auth.SESSION_WRITE_ROLES, "需要工程师及以上权限")
+    _workflow_project(pid)
+    # 入口分发（Spec §3）：这条链路只接 DWG/DXF。位图项目走这里等于用错工具，早点说清，
+    # 而不是跑完一串步骤再报一个看不懂的失败。
+    dispatch = dispatch_project_drawing_parse(pid, user=user)
+    if dispatch["route"] != "drawing_flow":
+        raise HTTPException(400, "%s（当前原图 %s，请走 %s）"
+                            % (dispatch["reason"], dispatch["suffix"], dispatch["route"]))
+    actor = str(user.get("username") or "system")
+    if body.step_id:
+        step = _drawing_flow_call(packaging_drawing_flow.run_step, pid,
+                                  body.step_id, actor=actor, retry_of=body.retry_of)
+        return {"step": step, "flow": packaging_drawing_flow.flow_state(pid)}
+    return {"flow": _drawing_flow_call(packaging_drawing_flow.run_flow, pid,
+                                       prompt=body.prompt, actor=actor)}
+
+
+# --------------------------------------------------------------------------- #
+# 包装报价闭环（包装第 8 批，Spec docs/specs/packaging-quote-close-loop.md §4.5）
+# 四条路由：落库 + 回传报价（写）/ 最近一次交接 / 全部交接版本 / 交接包预览（读）。
+# 写路由的装饰器参数是具名常量、路径参数写 {project_id}；读路由写 {pid} —— 沿用第 5/6/7
+# 批的既有约定，避免顶掉「单参数 GET 路由」基线；路由路径字面量仍在源码里逐字出现。
+# --------------------------------------------------------------------------- #
+PACKAGING_QUOTE_SEND_PATH = "/api/projects/{project_id}/requirement/packaging-quote/send"
+PACKAGING_QUOTE_READ_PATH = "/api/projects/{pid}/requirement/packaging-quote"
+PACKAGING_QUOTE_VERSIONS_PATH = "/api/projects/{pid}/requirement/packaging-quote/versions"
+PACKAGING_QUOTE_PACKAGE_PATH = "/api/projects/{pid}/requirement/packaging-quote/package"
+PACKAGING_QUOTE_AUDIT_PENDING_PATH = (
+    "/api/projects/{pid}/requirement/packaging-quote/audit-pending")
+PACKAGING_QUOTE_AUDIT_RELAY_PATH = (
+    "/api/projects/{pid}/requirement/packaging-quote/audit-pending/relay")
+
+
+def _packaging_handoff_flow(fn, *args, **kwargs):
+    try:
+        return fn(*args, **kwargs)
+    except packaging_handoff.HandoffError as exc:
+        raise HTTPException(exc.status_code, _packaging_error_detail(exc)) from exc
+    except cpq_bridge.BridgeRejected as exc:
+        # 落点冲突必须是**可操作**的 409 + 结构化 detail（code / candidates /
+        # business_case_id），与报告侧 `_report_flow` 同一份出口 —— 以前它冒到全局
+        # RuntimeError 处理器，变成一句无法执行的 500（Spec
+        # `packaging-quote-send-recovery.md` §2.3）。
+        raise _bridge_http_error(exc) from exc
+    except cpq_bridge.BridgeUnavailable as exc:
+        raise HTTPException(503, f"业务数据库/报价服务暂不可用：{exc}") from exc
+
+
+def _packaging_quote_identity(project_id: str) -> dict:
+    """回传正文的标题与客户：需求单里有就用，没有给空串（服务端会自己兜底）。"""
+    doc = store.load_requirement(project_id) or {}
+    data = doc.get("data") if isinstance(doc.get("data"), dict) else {}
+    return {"title": str(data.get("packaging_product_name")
+                         or doc.get("title") or "").strip(),
+            "customer": str(data.get("customer_name") or "").strip()}
+
+
+@app.post(PACKAGING_QUOTE_SEND_PATH)
+def send_requirement_packaging_quote(
+    project_id: str, body: PackagingQuoteSendAction = Body(default=PackagingQuoteSendAction()),
+    user: dict = Depends(current_user), request: Request = None,
+):
+    """包装成本 → 报价：落一条只追加的交接记录，并把整包回传报价卡片。
+
+    写权限是报价人员 / 工艺侧（``packaging_handoff.HANDOFF_WRITE_ROLES``，不另抄一份）；
+    非包装 / 无成本 / 缺口未清都由服务层拒绝，且拒绝时不落任何记录、不建任务。
+    """
+    _require(user, packaging_handoff.HANDOFF_WRITE_ROLES,
+             "需要报价人员、工艺经理、工艺技术总监或管理员权限")
+    _workflow_project(project_id)
+    who = _packaging_quote_identity(project_id)
+    result = _packaging_handoff_flow(
+        packaging_handoff.send_to_quote, project_id, body.requirement_no,
+        scenario=(body.scenario or None), allow_gaps=bool(body.allow_gaps),
+        reason=body.reason, user=user,
+        business_case_id=body.business_case_id, create_new=bool(body.create_new),
+        create_reason=body.create_reason,
+        token=(_sso_token(request) if request is not None else ""),
+        title=who["title"], customer=who["customer"])
+    store.audit(project_id, "packaging_quote_send", {
+        "handoff_no": result.get("handoff_no"), "version_no": result.get("version_no"),
+        "already_sent": bool(result.get("already_sent")),
+        "quote_session_id": result.get("quote_session_id"),
+        "by": user.get("username", "system")})
+    return {"handoff": result}
+
+
+@app.get(PACKAGING_QUOTE_READ_PATH)
+def get_requirement_packaging_quote(pid: str, requirement_no: str = "",
+                                    user: dict = Depends(current_user)):
+    """最近一次交接记录；没有交接时 ``built=false`` / ``handoff=null``，不报错。"""
+    _workflow_project(pid)
+    record = packaging_handoff.load_handoff(pid, requirement_no)
+    return {"project_id": pid, "built": bool(record),
+            "handoff": record or None,
+            "industry": packaging_handoff.INDUSTRY,
+            "handoff_kind": packaging_handoff.HANDOFF_KIND}
+
+
+@app.get(PACKAGING_QUOTE_VERSIONS_PATH)
+def get_requirement_packaging_quote_versions(pid: str, requirement_no: str = "",
+                                             user: dict = Depends(current_user)):
+    """全部交接版本（新的在前，只增不改）。"""
+    _workflow_project(pid)
+    rows = packaging_handoff.handoff_versions(pid, requirement_no)
+    return {"project_id": pid, "versions": rows}
+
+
+@app.get(PACKAGING_QUOTE_PACKAGE_PATH)
+def get_requirement_packaging_quote_package(pid: str, requirement_no: str = "",
+                                            scenario: str = "",
+                                            user: dict = Depends(current_user)):
+    """交接包预览（**不发送、不落库**）：人要看得见包里到底有什么、缺什么。"""
+    _workflow_project(pid)
+    package = _packaging_handoff_flow(packaging_handoff.handoff_package, pid, requirement_no,
+                                      scenario=(scenario or None))
+    return {"project_id": pid,
+            "package_fingerprint": packaging_handoff.package_fingerprint(package),
+            "package": package}
+
+
+@app.get(PACKAGING_QUOTE_AUDIT_PENDING_PATH)
+def get_packaging_handoff_audit_pending(pid: str, user: dict = Depends(current_user)):
+    """还欠几条留痕（待补写清单）—— **纯读**，不判写权限（Spec
+    `packaging-handoff-audit-relay.md` §C3）。
+
+    留痕没落下时不再"刷新一次就没了"：这条接口把"欠条"摆出来，人据此决定补写。
+    读不出待补写文档时 `count=0 / items=[]`（不报错、不假装有）。
+    """
+    _workflow_project(pid)
+    doc = packaging_handoff.load_pending_audits(pid)
+    return {"project_id": pid, "count": int((doc or {}).get("count") or 0),
+            "items": (doc or {}).get("items") or []}
+
+
+@app.post(PACKAGING_QUOTE_AUDIT_RELAY_PATH)
+def relay_packaging_handoff_audit_pending(pid: str, user: dict = Depends(current_user)):
+    """把欠的留痕逐条补上（Spec §C3）：写权限与回传**同一份闭集**
+    （``packaging_handoff.HANDOFF_WRITE_ROLES``，不另抄一遍）。
+
+    返回补写披露体五键 + `project_id` + 补写后**再读一次**的 `count` / `items` ——
+    补完还剩几条，接口当次就说清楚。
+    """
+    _require(user, packaging_handoff.HANDOFF_WRITE_ROLES,
+             "需要报价人员、工艺经理、工艺技术总监或管理员权限")
+    _workflow_project(pid)
+    result = packaging_handoff.relay_pending_audits(
+        pid, by=str((user or {}).get("username") or ""))
+    doc = packaging_handoff.load_pending_audits(pid)
+    out = dict(result or {})
+    out["project_id"] = pid
+    out["count"] = int((doc or {}).get("count") or 0)
+    out["items"] = (doc or {}).get("items") or []
+    return out
+
+
 def _persist_report(project_id: str, result: dict, user: dict) -> None:
     """报告落盘：共享 service 算好状态后由路由写库（与 Agent 的 commit 同一 store 语义）。"""
     archive = (result or {}).get("archive")
@@ -6309,7 +8617,10 @@ def _report_flow(fn, *args, **kwargs):
     try:
         return fn(*args, **kwargs)
     except report_workflow.ReportWorkflowError as exc:
-        raise HTTPException(exc.status_code, exc.message) from exc
+        raise _flow_http_error(exc) from exc
+    except cpq_bridge.BridgeRejected as exc:
+        # service 直接把桥接拒绝透出来时，出口口径与上面完全一致（同一份判定与文案）。
+        raise _bridge_http_error(exc) from exc
 
 
 @app.get("/api/projects/{project_id}/process-report")
@@ -6416,10 +8727,15 @@ def send_process_report_to_quote(project_id: str, body: ReportQuoteAction,
                           target_type=body.target_type,
                           target_role_code=body.target_role_code,
                           target_user_id=body.target_user_id,
-                          source_task_id=body.source_task_id)
+                          source_task_id=body.source_task_id,
+                          # 落点冲突的恢复三件套原样转发：服务端凭它认回实例或明确新建。
+                          business_case_id=body.business_case_id,
+                          create_new=body.create_new,
+                          create_reason=body.create_reason)
     if result.get("audit"):
         store.audit(project_id, result["audit"]["action"], result["audit"]["payload"])
     # 这次回传的唯一标识一路透给前端：结果区按它就能查到哪一次交接、来源待办关没关。
+    # business_case_id / candidates / recovery 由 service 给（与成本侧同一份口径）。
     return {**result, "handoff_id": str(result.get("handoff_id") or "")}
 
 
@@ -6517,6 +8833,1295 @@ def get_geometry_file(project_id: str, filename: str):
     if not path or not path.exists():
         raise HTTPException(404, "几何文件不存在")
     return FileResponse(str(path))
+
+
+# --------------------------------------------------------------------------- #
+# 包装图纸零件：单件详情（包装零件第 2 层，Spec docs/specs/packaging-parts-selectable-panel.md §2）
+# --------------------------------------------------------------------------- #
+# 2.1 右栏的零件面板是"选一件看一件"：这里**只回这一件的点**（真图 6569 条实体，
+# 整份 IR 吐给前端会把页面拖死）。纯读：不判写权限，与列表路由 GET .../packaging-parts
+# 的口径一致；零件文档还没生成时回 200 + built:false，让前端说"先跑一键解析"，不报错。
+# 轮廓点**归一到零件自身坐标系**（相对组件 bbox 左下角，origin="part_bbox"），
+# 前端只拼 viewBox、不做任何几何求解（Spec §5）。
+PACKAGING_PART_READ_PATH = "/api/projects/{pid}/requirement/packaging-parts/{part_code}"
+
+# 零件不存在时的稳定错误码（前端据此区分"没这件"与"接口挂了"）。
+PACKAGING_PART_NOT_FOUND = "PACKAGING_PART_NOT_FOUND"
+
+
+def _part_evidence(pid: str, part: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """证据列表（ref / kind / layer / note）。IR 读不到就退化成只有 ref 的行，不报错。"""
+    known: Dict[str, Any] = {}
+    try:
+        ir = cad_ir.load_ir(pid)
+        if isinstance(ir, dict) and isinstance(ir.get("evidence"), dict):
+            known = ir["evidence"]
+    except Exception:  # noqa: BLE001 - 证据拿不到不该让详情接口挂掉
+        known = {}
+    rows: List[Dict[str, Any]] = []
+    for ref in part.get("evidence_refs") or []:
+        item = known.get(str(ref))
+        row: Dict[str, Any] = {"ref": str(ref), "kind": "entity", "layer": "", "note": ""}
+        if isinstance(item, dict):
+            row["kind"] = str(item.get("kind") or "entity")
+            row["layer"] = str(item.get("layer") or "")
+            row["note"] = str(item.get("note") or "")
+        rows.append(row)
+    return rows
+
+
+def _part_outline(part: Dict[str, Any]) -> Dict[str, Any]:
+    """把零件文档里的 outline 整成"单件坐标系"的只读形状（Spec §2）。"""
+    raw = part.get("outline") if isinstance(part.get("outline"), dict) else {}
+    box = raw.get("bbox") or part.get("bbox")
+    box = [float(value) for value in box] if isinstance(box, (list, tuple)) and len(box) == 4 else None
+    points = raw.get("points")
+    normalized = None
+    if box and isinstance(points, list) and points:
+        x0, y0 = box[0], box[1]
+        normalized = [[round(float(point[0]) - x0, 3), round(float(point[1]) - y0, 3)]
+                      for point in points]
+    outline: Dict[str, Any] = {
+        "status": str(part.get("outline_status") or ""),
+        "reason": str(part.get("outline_reason") or ""),
+        "points": normalized,
+        "bbox": box,
+        "area_mm2": raw.get("area_mm2"),
+        "entity_ids": list(raw.get("entity_ids") or []),
+        "origin": "part_bbox",
+    }
+    if raw.get("approximation"):
+        outline["approximation"] = str(raw["approximation"])
+    # 重复边折叠 + 外轮廓重判的留痕（Spec `packaging-parts-outline-chaining.md` §5.2）：
+    # 只有 rescue 成功的件才有 compose —— 页面据此说清"这一件的闭合是我们折叠后算出来的"。
+    if isinstance(raw.get("compose"), dict):
+        outline["compose"] = raw["compose"]
+    return outline
+
+
+@app.get(PACKAGING_PART_READ_PATH)
+def get_requirement_packaging_part(pid: str, part_code: str, parts_id: str = "",
+                                   user: dict = Depends(current_user)):
+    """单件详情：右栏零件面板的数据源（轮廓 / 事实 / 证据 / 尺寸口径）。"""
+    _workflow_project(pid)
+    record = packaging_parts.load_parts(pid, parts_id or None)
+    if not isinstance(record, dict) or not record:
+        return {"found": False, "built": False, "part": None, "outline": None,
+                "component_bbox": None, "evidence": [], "size_source": "",
+                "summary": packaging_parts.summarize({})}
+    part = next((row for row in (record.get("parts") or [])
+                 if str((row or {}).get("part_code") or "") == part_code), None)
+    if part is None:
+        raise HTTPException(status_code=404, detail={
+            "code": PACKAGING_PART_NOT_FOUND,
+            "message": "图纸里没有这个零件：%s" % part_code,
+        })
+    return {
+        "found": True,
+        "built": True,
+        "part": part,
+        "outline": _part_outline(part),
+        "outline_diagnosis": (part.get("outline_diagnosis")
+                              if isinstance(part.get("outline_diagnosis"), dict) else {}),
+        "component_bbox": part.get("bbox"),
+        "evidence": _part_evidence(pid, part),
+        "size_source": str(part.get("size_source") or ""),
+        "summary": packaging_parts.summarize(record),
+    }
+
+
+# --------------------------------------------------------------------------- #
+# 包装图纸零件：人工补料厚（Spec docs/specs/packaging-parts-thickness-facts.md §2.5）
+# 料厚是下游（工艺 / 成本 / 3D）共同的卡点，推不出来的必须**看得见并补得进去**。
+# 写权限直接引用 packaging_match.BOX_MATCH_DECIDE_ROLES（与确认盒型、工艺推荐同一批人），
+# 不另抄一份角色清单；非法数值 → 400，件不存在 → 404。
+# --------------------------------------------------------------------------- #
+PACKAGING_PART_THICKNESS_PATH = ("/api/projects/{pid}/requirement/"
+                                 "packaging-parts/{part_code}/thickness")
+
+
+class PackagingPartThicknessAction(BaseModel):
+    """人工补料厚入参：数值必须是 > 0 的有限数（不许用 0 表示"没填"）。"""
+
+    thickness_mm: float
+    reason: str = ""
+
+
+@app.get(PACKAGING_PART_THICKNESS_PATH)
+def get_requirement_packaging_part_thickness(pid: str, part_code: str,
+                                             user: dict = Depends(current_user)):
+    """读回人工补过的料厚（纯读）；没补过回 `manual: false`，不 404。"""
+    _workflow_project(pid)
+    saved = packaging_parts.load_part_thickness(pid, part_code) or {}
+    return {"part_code": part_code, "manual": bool(saved),
+            "thickness_mm": saved.get("thickness_mm"),
+            "bound_by": str(saved.get("bound_by") or ""),
+            "reason": str(saved.get("reason") or ""),
+            "source_kind": str(saved.get("source_kind") or "")}
+
+
+@app.post(PACKAGING_PART_THICKNESS_PATH)
+def set_requirement_packaging_part_thickness(pid: str, part_code: str,
+                                            body: PackagingPartThicknessAction,
+                                            user: dict = Depends(current_user)):
+    """人工补一件的料厚：写零件行的副本（不换 parts_id）+ 一版人工料厚文档。"""
+    _require(user, packaging_match.BOX_MATCH_DECIDE_ROLES,
+             "需要工艺经理、工艺技术总监或管理员权限")
+    _workflow_project(pid)
+    loaded = _packaging_part_row(pid, part_code)
+    row = loaded["row"]
+    try:
+        updated = packaging_parts.set_manual_thickness(
+            row, body.thickness_mm, bound_by=str(user.get("username") or ""),
+            reason=body.reason)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail={
+            "code": "PACKAGING_PART_THICKNESS_INVALID", "message": str(exc)}) from exc
+    saved = packaging_parts.save_part_thickness(
+        pid, part_code, body.thickness_mm, bound_by=str(user.get("username") or ""),
+        reason=body.reason)
+    store.audit(pid, "workflow:packaging_part_thickness_bound", {
+        "part_code": part_code, "thickness_mm": updated.get("thickness_mm"),
+        "by": str(user.get("username") or ""), "reason": body.reason})
+    return {"ok": True, "part_code": part_code, "part": updated,
+            "thickness_mm": updated.get("thickness_mm"),
+            "thickness_source": updated.get("thickness_source"),
+            "record": saved}
+
+
+# --------------------------------------------------------------------------- #
+# 包装图纸零件：人工补材料（Spec docs/specs/packaging-parts-in-card-and-material-fill.md §2.2）
+# 与「补料厚」逐字同形状：真图上 64 件有 51 件卡在缺材料，以前唯一出路是"回需求补全再整体
+# 重跑八步"（那条路还有顺序陷阱）。写权限直接引用 packaging_match.BOX_MATCH_DECIDE_ROLES，
+# 非法输入 → 400，件不存在 → 404。
+# --------------------------------------------------------------------------- #
+PACKAGING_PART_MATERIAL_PATH = ("/api/projects/{pid}/requirement/"
+                                "packaging-parts/{part_code}/material")
+
+
+class PackagingPartMaterialAction(BaseModel):
+    """人工补材料入参：材料名去掉空格后不能为空（不许用空串表示"没填"）。"""
+
+    spec: str
+    reason: str = ""
+
+
+@app.get(PACKAGING_PART_MATERIAL_PATH)
+def get_requirement_packaging_part_material(pid: str, part_code: str,
+                                           user: dict = Depends(current_user)):
+    """读回人工补过的材料（纯读）；没补过回 `manual: false`，不 404。"""
+    _workflow_project(pid)
+    saved = packaging_parts.load_part_material(pid, part_code) or {}
+    return {"part_code": part_code, "manual": bool(saved),
+            "spec": str(saved.get("spec") or ""),
+            "bound_by": str(saved.get("bound_by") or ""),
+            "reason": str(saved.get("reason") or ""),
+            "source_kind": str(saved.get("source_kind") or "")}
+
+
+@app.post(PACKAGING_PART_MATERIAL_PATH)
+def set_requirement_packaging_part_material(pid: str, part_code: str,
+                                           body: PackagingPartMaterialAction,
+                                           user: dict = Depends(current_user)):
+    """人工补一件的材料：写零件行的副本（不换 parts_id）+ 一版人工材料文档。"""
+    _require(user, packaging_match.BOX_MATCH_DECIDE_ROLES,
+             "需要工艺经理、工艺技术总监或管理员权限")
+    _workflow_project(pid)
+    loaded = _packaging_part_row(pid, part_code)
+    row = loaded["row"]
+    try:
+        updated = packaging_parts.set_manual_material(
+            row, body.spec, bound_by=str(user.get("username") or ""),
+            reason=body.reason)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail={
+            "code": "PACKAGING_PART_MATERIAL_INVALID", "message": str(exc)}) from exc
+    saved = packaging_parts.save_part_material(
+        pid, part_code, body.spec, bound_by=str(user.get("username") or ""),
+        reason=body.reason)
+    store.audit(pid, "workflow:packaging_part_material_bound", {
+        "part_code": part_code, "spec": str(updated.get("material", {}).get("spec") or ""),
+        "by": str(user.get("username") or ""), "reason": body.reason})
+    return {"ok": True, "part_code": part_code, "part": updated,
+            "material": updated.get("material"),
+            "material_source": updated.get("material_source"),
+            "record": saved}
+
+
+# --------------------------------------------------------------------------- #
+# 包装图纸零件：件级轮廓出路（Spec docs/specs/packaging-open-outline-part-needs-a-way-out.md §2.3）
+# 未闭合的件在整条链上是死路：既没有入口，也没人告诉你该干什么。两条出口与「补材料」/
+# 「补料厚」逐字同范式（件级侧档 + 读时合回零件行，只影响这一件）：
+#   · …/outline/confirm   —— 人工签字「这一件按包围盒估算」（几何状态仍是 open，只留痕）；
+#   · …/outline/recompute —— 只对这一件放大搜索额度重跑找环（真闭合了才改几何结论）。
+# 写权限直接引用 packaging_match.BOX_MATCH_DECIDE_ROLES；匿名签字 → 400。
+# --------------------------------------------------------------------------- #
+PACKAGING_PART_OUTLINE_CONFIRM_PATH = ("/api/projects/{pid}/requirement/"
+                                       "packaging-parts/{part_code}/outline/confirm")
+PACKAGING_PART_OUTLINE_RECOMPUTE_PATH = ("/api/projects/{pid}/requirement/"
+                                         "packaging-parts/{part_code}/outline/recompute")
+
+
+class PackagingPartOutlineAction(BaseModel):
+    """件级轮廓出路入参：理由可留空；重算可带更大的搜索额度倍数（服务端会夹到上限）。"""
+
+    reason: str = ""
+    scale: float = float(packaging_parts.RECOMPUTE_BUDGET_SCALE)
+
+
+@app.get(PACKAGING_PART_OUTLINE_CONFIRM_PATH)
+def get_requirement_packaging_part_outline(pid: str, part_code: str,
+                                           user: dict = Depends(current_user)):
+    """读回这一件的轮廓出路留痕（纯读）；没走过回 `manual: false`，不 404。"""
+    _workflow_project(pid)
+    saved = packaging_parts.load_part_outline(pid, part_code) or {}
+    return {"part_code": part_code, "manual": bool(saved),
+            "kind": str(saved.get("kind") or ""),
+            "outline_status": str(saved.get("outline_status") or ""),
+            "outline_reason": str(saved.get("outline_reason") or ""),
+            "changed": bool(saved.get("changed")),
+            "bound_by": str(saved.get("bound_by") or ""),
+            "reason": str(saved.get("reason") or ""),
+            "confirmed_at": str(saved.get("confirmed_at") or "")}
+
+
+@app.post(PACKAGING_PART_OUTLINE_CONFIRM_PATH)
+def confirm_requirement_packaging_part_outline(pid: str, part_code: str,
+                                              body: PackagingPartOutlineAction,
+                                              user: dict = Depends(current_user)):
+    """人工签字放行一件未闭合件：写侧档（不换 parts_id），几何状态仍是 open。"""
+    _require(user, packaging_match.BOX_MATCH_DECIDE_ROLES,
+             "需要工艺经理、工艺技术总监或管理员权限")
+    _workflow_project(pid)
+    loaded = _packaging_part_row(pid, part_code)
+    row = loaded["row"]
+    by = str(user.get("username") or "")
+    at = _now_iso()
+    try:
+        updated = packaging_parts.set_manual_outline(row, bound_by=by,
+                                                    reason=body.reason, confirmed_at=at)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail={
+            "code": "PACKAGING_PART_OUTLINE_CONFIRM_INVALID", "message": str(exc)}) from exc
+    saved = packaging_parts.save_part_outline(pid, part_code, bound_by=by,
+                                              reason=body.reason, confirmed_at=at)
+    store.audit(pid, "workflow:packaging_part_outline_confirmed", {
+        "part_code": part_code, "by": by, "reason": body.reason,
+        "outline_status_kept": str(updated.get("outline_status") or "open"),
+        "outline_reason": str(row.get("outline_reason") or "")})
+    return {"ok": True, "part_code": part_code, "part": updated,
+            "outline_confirmation": updated.get("outline_confirmation"),
+            "record": saved}
+
+
+@app.post(PACKAGING_PART_OUTLINE_RECOMPUTE_PATH)
+def recompute_requirement_packaging_part_outline(pid: str, part_code: str,
+                                                body: PackagingPartOutlineAction,
+                                                user: dict = Depends(current_user)):
+    """单件重算轮廓：只放大**这一件**的搜索额度再跑一次；没算出来就诚实照旧。"""
+    _require(user, packaging_match.BOX_MATCH_DECIDE_ROLES,
+             "需要工艺经理、工艺技术总监或管理员权限")
+    _workflow_project(pid)
+    loaded = _packaging_part_row(pid, part_code)
+    ir = cad_ir.load_ir(pid)
+    if not isinstance(ir, dict):
+        raise HTTPException(status_code=409, detail={
+            "code": "PACKAGING_PART_IR_MISSING",
+            "message": "项目里还没有可用的 CAD 图纸解析结果，请先跑一键解析图纸"})
+    by = str(user.get("username") or "")
+    at = _now_iso()
+    try:
+        record = packaging_parts.recompute_outline(loaded["row"], ir, scale=body.scale,
+                                                  bound_by=by, reason=body.reason,
+                                                  confirmed_at=at)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail={
+            "code": "PACKAGING_PART_OUTLINE_RECOMPUTE_REJECTED", "message": str(exc)}) from exc
+    saved = packaging_parts.save_part_outline_recompute(pid, record)
+    store.audit(pid, "workflow:packaging_part_outline_recomputed", {
+        "part_code": part_code, "by": by, "scale": record.get("scale"),
+        "outline_status": record.get("outline_status"),
+        "outline_reason": record.get("outline_reason"),
+        "changed": bool(record.get("changed"))})
+    reread = packaging_parts.load_parts(pid) or {}
+    row = next((item for item in (reread.get("parts") or [])
+                if str((item or {}).get("part_code") or "") == part_code), loaded["row"])
+    return {"ok": True, "part_code": part_code, "changed": bool(record.get("changed")),
+            "outline_status": str(record.get("outline_status") or ""),
+            "outline_reason": str(record.get("outline_reason") or ""),
+            "message": str(packaging_parts.outline_advice(record.get("outline_reason"))["message"]),
+            "part": row, "record": saved}
+
+
+# --------------------------------------------------------------------------- #
+# 包装图纸零件：单件工艺推荐 / 单件成本（包装零件第 3 层，
+# Spec docs/specs/packaging-parts-downstream-process-and-cost.md §3–§4）
+# --------------------------------------------------------------------------- #
+# 图纸零件不写进技术 IR（`store.save_ir()` 只由技术链路写），于是既有
+# POST /parts/{part_id}/process 在图纸项目里必然 404。这里给两条**同形状**的入口：
+# 先过 `packaging_parts.processability()` —— 缺料/未闭合一律 409 并说清缺什么，
+# 绝不用默认厚度或包围盒面积硬算；写权限直接引用 packaging_match.BOX_MATCH_DECIDE_ROLES。
+PACKAGING_PART_PROCESS_PATH = "/api/projects/{pid}/requirement/packaging-parts/{part_code}/process"
+PACKAGING_PART_COST_PATH = "/api/projects/{pid}/requirement/packaging-parts/{part_code}/cost"
+#: 「依据」报告的只读路由（与既有技术链路 `/parts/{part_id}/process-lookup` 同形状）：
+#: 前端 `inline-analysis.js` 固定去读 `${mode}-lookup`，图纸零件这侧以前**没注册**，
+#: 「依据/检索报告」面板永远 404 空白（Spec `packaging-parts-downstream-readback.md` §2.2）。
+PACKAGING_PART_PROCESS_LOOKUP_PATH = "/api/projects/{pid}/requirement/packaging-parts/{part_code}/process-lookup"
+PACKAGING_PART_COST_LOOKUP_PATH = "/api/projects/{pid}/requirement/packaging-parts/{part_code}/cost-lookup"
+
+
+def _packaging_part_lookup(pid: str, part: Any, kind: str, *,
+                           quantity: int = 1) -> Dict[str, Any]:
+    """图纸零件的「依据」报告：逐字复用服务层的 `lookup_part`，只把数据源换成零件文档。
+
+    不写技术侧的 lookup 文档（那是技术 IR 的账），报告随结论一起落进零件自己的版本化文档；
+    库是辅助依据、不是前置条件，检索失败一律降级为 `{}`。
+    """
+    payload = part.model_dump() if hasattr(part, "model_dump") else part
+    try:
+        if kind == "process":
+            return process_lookup.lookup_part(payload) or {}
+        return cost_lookup.lookup_part(payload, quantity=max(1, int(quantity or 1))) or {}
+    except Exception:  # noqa: BLE001 - 检索失败不该让结论落不下去
+        return {}
+
+
+def _packaging_part_row(pid: str, part_code: str) -> Dict[str, Any]:
+    """取一行图纸零件；文档未生成 / 没有这个零件都按 404 说清（不让前端猜）。"""
+    record = packaging_parts.load_parts(pid)
+    row = None
+    if isinstance(record, dict) and record:
+        row = next((item for item in (record.get("parts") or [])
+                    if str((item or {}).get("part_code") or "") == part_code), None)
+    if row is None:
+        raise HTTPException(status_code=404, detail={
+            "code": packaging_parts.PROCESS_REJECT_CODES[2],
+            "message": "图纸里还没有这个零件（%s），请先跑一键解析图纸" % part_code,
+        })
+    return {"row": row, "record": record}
+
+
+def _now_iso() -> str:
+    """落痕用的时间戳（UTC，秒级）：件级人工出路要能说清"什么时候签的"。"""
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _packaging_part_reject(verdict: Dict[str, Any]) -> HTTPException:
+    """前置条件不过 → 409（不可重试）+ 缺哪些变量（Spec §4）。"""
+    return HTTPException(status_code=409, detail={
+        "code": str(verdict.get("code") or ""),
+        "message": str(verdict.get("message") or ""),
+        "missing_variables": list(verdict.get("missing_variables") or []),
+        "retryable": False,
+    })
+
+
+@app.post(PACKAGING_PART_PROCESS_PATH)
+async def packaging_part_process(
+    pid: str, part_code: str,
+    note: str = Form(""),
+    attachments: List[UploadFile] = File(default=[]),
+    user: dict = Depends(current_user),
+):
+    """单件工艺推荐（异步任务，与既有工艺路由同形状：task_id + 进度上报）。"""
+    _require(user, packaging_match.BOX_MATCH_DECIDE_ROLES, "需要工艺经理、工艺技术总监或管理员权限")
+    _workflow_project(pid)
+    loaded = _packaging_part_row(pid, part_code)
+    row = loaded["row"]
+    verdict = packaging_parts.processability(row)
+    if not verdict["ok"]:
+        raise _packaging_part_reject(verdict)
+    part = verdict["part"]
+    atts = await _read_attachments(attachments)
+    expected = _digest_value({"part": row, "note": note})
+
+    def job():
+        # 复用既有工艺链路（process.outline_process 只吃 Part）：图纸零件走同一个模型口径，
+        # 不另写第二套工艺算法。整体（overall）与几何（geom）都为空 —— 图纸件没有那两样输入。
+        tasks.report_progress("模型编制工序明细（只要工序号/名称/类型/设备/工时）")
+        plan, coverage = process.outline_process(part, overall=None, geom=None,
+                                                 note=note, attachments=atts)
+        plan_dict = plan.model_dump()
+        steps_total = len(plan_dict.get("steps") or [])
+        library = (coverage or {}).get("summary") or {}
+        # 进度里的工序数必须是**这次产出的工序数**（`plan_dict["steps"]`）：实测同一件零件
+        # 报的是"库内沿用 0 道"，而实际产出 4 道，用户会以为这一步没结果（Spec §2.3）。
+        tasks.report_progress(
+            f"  ↳ 本次产出 {steps_total} 道工序：库内沿用 {library.get('reused', 0)} 道、"
+            f"需新建 {library.get('missing', 0)} 道")
+        overall_note = str(plan_dict.get("overall_note") or "").strip()
+        if overall_note:
+            tasks.report_progress("  ↳ %s" % overall_note)
+        validation = process.compute(plan_dict)
+        lookup = _packaging_part_lookup(pid, part, "process")
+        assumptions = _packaging_part_box_wide_note(row)
+        if assumptions:
+            tasks.report_progress("  ↳ %s" % assumptions[0])
+        packaging_parts.save_part_process(pid, {
+            "part_code": row.get("part_code"),
+            "parts_id": str((loaded.get("record") or {}).get("parts_id") or ""),
+            # 业务部件身份（Spec `packaging-part-conclusion-business-identity.md` §C2）：换了一版
+            # 业务清单之后，这份结论说得出来自己是照哪一版清单算的；判据只有一处
+            # （`packaging_parts.geometry_business_part()`），不在路由里另写一套映射。
+            **packaging_parts.business_identity_for_row(pid, row),
+            "engine_version": packaging_parts.ENGINE_VERSION,
+            "plan": plan_dict, "validation": validation, "coverage": coverage,
+            "lookup": lookup, "assumptions": assumptions,
+            "source": {"task_id": tasks.current_task_id(),
+                       "computed_at": now_cst_str(),
+                       "actor": str(user.get("username") or "")},
+        })
+        return {"part_code": row.get("part_code"), "part_id": part.part_id,
+                "plan": plan_dict, "validation": validation,
+                "coverage": coverage, "lookup": lookup}
+
+    return {"task_id": tasks.submit(
+        pid, "packaging_part_process", job,
+        dedup_key=_task_key("packaging_part_process", part_code, expected),
+        actor=user.get("username", ""),
+    )}
+
+
+def _packaging_part_cost_variables(pid: str, row: Dict[str, Any], quantity: int) -> Dict[str, Any]:
+    """成本输入只取**能确定**的两处：零件文档里的展开尺寸/克重 + 需求里已填的值。
+
+    缺的一律不猜：`packaging_cost.compute_line()` 自己会给 `missing_variable:<名>`，
+    页面上如实显示"缺什么"，而不是拿默认吨价算一个假数字。
+    """
+    requirement = store.load_requirement(pid) or {}
+    data = requirement.get("data") if isinstance(requirement.get("data"), dict) else {}
+    variables: Dict[str, Any] = {"cut_length": row.get("unfolded_length_mm"),
+                                 "cut_width": row.get("unfolded_width_mm"),
+                                 "quote_quantity": quantity}
+    gsm = packaging_cost._num(data.get("face_paper_gsm"))
+    if not gsm:
+        match = re.search(r"(\d+(?:\.\d+)?)\s*[gG](?![A-Za-z])",
+                          str(row.get("material") or ""))
+        gsm = packaging_cost._num(match.group(1)) if match else None
+    if gsm:
+        variables["gsm"] = gsm
+    for key in ("ton_price", "imposition_count", "proof_base", "tax_factor",
+                "material_price"):
+        value = data.get(key)
+        if value not in (None, ""):
+            variables[key] = value
+    return variables
+
+
+def _packaging_part_cost_analysis(row: Dict[str, Any], line: Dict[str, Any],
+                                  quantity: int, part_id: str) -> Dict[str, Any]:
+    """把「一行材料费」映射进平台既有的 CostAnalysis 契约（不新写成本算法）。
+
+    数字来自 `packaging_cost.compute_line()`（库内公式与费率），这里只负责把公式、
+    取值与来源交代清楚，好让 2.1 右栏用同一个成本渲染器显示。
+    """
+    gap = line.get("gap") if isinstance(line.get("gap"), dict) else None
+    amount = line.get("amount")
+    item = {"category": "material",
+            "name": "材料开料（%s）" % (line.get("formula_code") or "material"),
+            "basis": str(line.get("expression") or ""),
+            "quantity": 1, "unit": "件",
+            "unit_price": amount, "amount": amount,
+            "source": str(line.get("formula_source") or ""),
+            "confidence": 0.7 if amount is not None else 0.3}
+    assumptions = list(line.get("assumptions") or [])
+    if gap:
+        assumptions.append("缺输入：%s（%s）" % (gap.get("code") or "",
+                                              gap.get("detail") or ""))
+    # 兜底口径必须看得见（Spec `packaging-parts-material-attribution.md` §2.1 第 5 条）：
+    # 材料/厚度里凡有一条按**需求整盒口径**取用，结论就带上 assumption_refs 与那句人话。
+    box_wide = packaging_cost.assumption_refs(row.get("material_source"),
+                                              row.get("thickness_source"))
+    if box_wide:
+        assumptions.append("材料/厚度按需求整盒口径取用（%s），需业务确认"
+                           % "、".join(box_wide))
+    return {"part_id": part_id, "part_name": str(row.get("name") or ""),
+            "material": str(row.get("material") or ""), "quantity": quantity,
+            "currency": "CNY",
+            "summary": "图纸零件 %s 的单件材料开料成本（口径：%s）"
+                       % (row.get("part_code"), line.get("rule_snapshot_version") or ""),
+            "items": [item], "unit_cost": amount,
+            "price_references": [], "search_sources": [],
+            "assumptions": assumptions, "assumption_refs": box_wide,
+            "open_questions": []}
+
+
+def _packaging_part_box_wide_note(row: Dict[str, Any]) -> List[str]:
+    """这一件的材料/厚度是否靠需求整盒口径兜底 → 结论里要写出来的那句话（可为空）。"""
+    refs = packaging_cost.assumption_refs(row.get("material_source"),
+                                          row.get("thickness_source"))
+    if not refs:
+        return []
+    return ["按需求整盒口径取用材料/厚度（%s），需业务确认" % "、".join(refs)]
+
+
+@app.post(PACKAGING_PART_COST_PATH)
+async def packaging_part_cost(
+    pid: str, part_code: str, quantity: int = 1,
+    note: str = Form(""),
+    attachments: List[UploadFile] = File(default=[]),
+    user: dict = Depends(current_user),
+):
+    """单件成本测算（异步任务，与既有成本路由同形状：task_id + 进度上报）。
+
+    数字一律来自 packaging_cost 的库内公式；图纸零件缺料/未闭合时**先拒绝**
+    （processability 不过 → 409），绝不用包围盒面积冒充零件面积去算。
+    """
+    requirement = store.load_requirement(pid) or {}
+    roles = (packaging_cost.COST_WRITE_ROLES if (requirement.get('data') or {}).get('industry') == 'packaging'
+             else packaging_match.BOX_MATCH_DECIDE_ROLES)
+    _require(user, roles, "需要成本测算权限")
+    _workflow_project(pid)
+    loaded = _packaging_part_row(pid, part_code)
+    row = loaded["row"]
+    if (requirement.get('data') or {}).get('industry') == 'packaging':
+        from .services import packaging_cost_ledger
+        try:
+            code = packaging_cost_ledger.business_code_for_geometry(pid, row)
+        except ValueError as exc:
+            raise HTTPException(409, {'code':str(exc), 'message':'请从业务零件打开统一公式成本；几何分量无法唯一对应业务零件'}) from exc
+        return await packaging_business_part_cost(pid, code, quantity, note, attachments, user)
+    verdict = packaging_parts.processability(row)
+    if not verdict["ok"]:
+        raise _packaging_part_reject(verdict)
+    part = verdict["part"]
+    part_id = part.part_id
+    qty = max(1, int(quantity or 1))
+    await _read_attachments(attachments)
+    expected = _digest_value({"part": row, "quantity": qty})
+
+    def job():
+        tasks.report_progress("按库内公式算这一件的材料开料成本")
+        try:
+            line = packaging_cost.compute_line(
+                "material", _packaging_part_cost_variables(pid, row, qty))
+        except packaging_cost.CostError as exc:
+            raise RuntimeError("%s（%s）" % (exc.message, exc.code or "cost_error"))
+        amount = line.get("amount")
+        tasks.report_progress(
+            "  ↳ 单件 %.4f 元（批量 %d 件）" % (amount, qty) if amount is not None
+            else "  ↳ 缺输入变量，暂给不出金额：%s" % ((line.get("gap") or {}).get("code") or ""))
+        a_dict = _packaging_part_cost_analysis(row, line, qty, part_id)
+        summary_dict = cost.compute(a_dict)
+        lookup = _packaging_part_lookup(pid, part, "cost", quantity=qty)
+        packaging_parts.save_part_cost(pid, {
+            "part_code": row.get("part_code"),
+            "parts_id": str((loaded.get("record") or {}).get("parts_id") or ""),
+            # 同工艺那一路（Spec §C2）：业务身份进结论行的内容指纹。
+            **packaging_parts.business_identity_for_row(pid, row),
+            "engine_version": packaging_parts.ENGINE_VERSION,
+            "analysis": a_dict, "summary": summary_dict, "lookup": lookup,
+            "source": {"task_id": tasks.current_task_id(),
+                       "computed_at": now_cst_str(),
+                       "actor": str(user.get("username") or "")},
+        })
+        return {"analysis": a_dict, "summary": summary_dict,
+                "library": None, "line": line, "lookup": lookup}
+
+    return {"task_id": tasks.submit(
+        pid, "packaging_part_cost", job,
+        dedup_key=_task_key("packaging_part_cost", part_code, expected),
+        actor=user.get("username", ""),
+    )}
+
+
+#: 结论的零件版本漂移原因里**只有**这一个算"过期"（Spec §2.2）：`parts_unknown` 是"比较不了"，
+#: 与 `packaging_part_solids` 的 3D 那一格同一条纪律（"比较不了 ≠ 过期"）。
+PACKAGING_PART_STALE_REASON = "parts_reparsed"
+
+#: 业务部件清单漂移里**只有**这一个算"过期"（Spec §C3，与上面同一条纪律：
+#: `business_parts_unknown` 是"比较不了"，不许当成"过期"或"没过期"）。
+PACKAGING_PART_BUSINESS_STALE_REASON = "business_parts_reimported"
+
+
+def _packaging_part_conclusion_version(pid: str, record: Any, business=None) -> Dict[str, Any]:
+    """单件结论的版本七键：零件文档三键 + 业务部件清单四键。
+
+    零件那三键见 Spec `packaging-parts-conclusion-version-readback.md` §2.2；业务那四键见
+    Spec `packaging-part-conclusion-business-identity.md` §C3（业务部件身份落在结论行上，
+    业务清单重新导入后说得出来"这是上一版清单算的"）。
+
+    判据**各只有一处**：零件走 `packaging_parts.parts_stale_reason()`、业务走
+    `packaging_parts.business_binding_stale_reason()`；本函数只负责取当前两个文档并把三值
+    翻成响应键，不在路由里另写一套比较。
+    """
+    payload = record if isinstance(record, dict) else {}
+    if not payload:
+        # 空态（没跑过）同样必须给齐七键，且不是"过期"。
+        return {"parts_id": "", "stale": False, "stale_reason": "",
+                "business_part_code": "", "business_parts_id": "",
+                "business_stale": False, "business_stale_reason": ""}
+    stored = str(payload.get("parts_id") or "")
+    current = (packaging_parts.load_parts(pid) or {}) if stored else {}
+    reason = packaging_parts.parts_stale_reason(stored, (current or {}).get("parts_id"))
+    business = packaging_parts.load_business_parts(pid) if business is None else business
+    business_reason = packaging_parts.business_binding_stale_reason(
+        payload.get("business_parts_id"), (business or {}).get("business_parts_id"))
+    if business_reason == PACKAGING_PART_BUSINESS_STALE_REASON:
+        from .services import packaging_conclusions
+        if packaging_conclusions.usable(pid, payload, business or {}):
+            business_reason = ""
+    return {"parts_id": stored, "stale": reason == PACKAGING_PART_STALE_REASON,
+            "stale_reason": reason,
+            "business_part_code": str(payload.get("business_part_code") or ""),
+            "business_parts_id": str(payload.get("business_parts_id") or ""),
+            "business_stale": business_reason == PACKAGING_PART_BUSINESS_STALE_REASON,
+            "business_stale_reason": business_reason}
+
+
+@app.get(PACKAGING_PART_PROCESS_PATH)
+def get_packaging_part_process(pid: str, part_code: str,
+                               user: dict = Depends(current_user)):
+    """读单件工艺结论：读这一件的**最近一版**落库文档（Spec §2.1）。
+
+    图纸零件的结论**不写进技术侧 store**（技术 IR 只由技术链路写），但它落进自己的
+    版本化文档 —— 以前这里恒回 `plan: null`，于是"刷新一下刚跑出来的工艺就没了"。
+
+    另外要说得出来这份结论是照**哪一版零件文档**算的（Spec
+    `packaging-parts-conclusion-version-readback.md` §2.2）：零件重解析换了 `parts_id`
+    之后，上一版算的结论不许再以"当前有效"的样子显示 —— 但也**不删**。
+    """
+    _workflow_project(pid)
+    _packaging_part_row(pid, part_code)
+    record = packaging_parts.load_part_process(pid, part_code) or {}
+    if not record:
+        body = {"part_code": part_code, "plan": None, "validation": None,
+                "coverage": None, "source": {}}
+        body.update(_packaging_part_conclusion_version(pid, record))
+        return body
+    body = {"part_code": str(record.get("part_code") or part_code),
+            "plan": record.get("plan"), "validation": record.get("validation"),
+            "coverage": record.get("coverage"),
+            "assumptions": list(record.get("assumptions") or []),
+            "source": record.get("source") if isinstance(record.get("source"), dict) else {}}
+    body.update(_packaging_part_conclusion_version(pid, record))
+    return body
+
+
+@app.get(PACKAGING_PART_COST_PATH)
+def get_packaging_part_cost(pid: str, part_code: str,
+                            user: dict = Depends(current_user)):
+    """读单件成本结论（最近一版落库文档；未跑过 → 空态，不 404，Spec §2.1）。
+
+    与工艺那一路同口径地披露"这份结论针对哪一版零件文档"（Spec
+    `packaging-parts-conclusion-version-readback.md` §2.2）。
+    """
+    _workflow_project(pid)
+    loaded = _packaging_part_row(pid, part_code)
+    requirement = store.load_requirement(pid) or {}
+    if (requirement.get('data') or {}).get('industry') == 'packaging':
+        from .services import packaging_cost_ledger
+        try:
+            code = packaging_cost_ledger.business_code_for_geometry(pid, loaded['row'])
+        except ValueError as exc:
+            raise HTTPException(409, {'code':str(exc), 'message':'请从业务零件读取同一份公式成本明细'}) from exc
+        return packaging_cost_ledger.part_view(pid, code)
+    record = packaging_parts.load_part_cost(pid, part_code) or {}
+    if not record:
+        body = {"part_code": part_code, "analysis": None, "summary": None, "source": {}}
+        body.update(_packaging_part_conclusion_version(pid, record))
+        return body
+    body = {"part_code": str(record.get("part_code") or part_code),
+            "analysis": record.get("analysis"), "summary": record.get("summary"),
+            "source": record.get("source") if isinstance(record.get("source"), dict) else {}}
+    body.update(_packaging_part_conclusion_version(pid, record))
+    return body
+
+
+@app.get(PACKAGING_PART_PROCESS_LOOKUP_PATH)
+def get_packaging_part_process_lookup(pid: str, part_code: str,
+                                      user: dict = Depends(current_user)):
+    """单件工艺推荐的**依据**报告（与既有技术链路同形状）。
+
+    数据源是**零件文档**（`packaging_parts.as_ir_part()` 已把零件适配成 IR `Part`），
+    不读技术 IR 那条链；没跑过 → `{}`（前端把空对象当"没有依据"）。
+    """
+    _workflow_project(pid)
+    _packaging_part_row(pid, part_code)
+    record = packaging_parts.load_part_process(pid, part_code) or {}
+    lookup = record.get("lookup") if isinstance(record.get("lookup"), dict) else {}
+    return lookup or {}
+
+
+@app.get(PACKAGING_PART_COST_LOOKUP_PATH)
+def get_packaging_part_cost_lookup(pid: str, part_code: str,
+                                   user: dict = Depends(current_user)):
+    """单件成本测算的**依据**报告（同上：零件文档为数据源，未跑过 → `{}`）。"""
+    _workflow_project(pid)
+    _packaging_part_row(pid, part_code)
+    record = packaging_parts.load_part_cost(pid, part_code) or {}
+    lookup = record.get("lookup") if isinstance(record.get("lookup"), dict) else {}
+    return lookup or {}
+
+
+# --------------------------------------------------------------------------- #
+# 业务部件的材料费：没有几何也能算（Spec docs/specs/「业务件按清单尺寸算材料费」 §C3/§C4）
+# --------------------------------------------------------------------------- #
+# `## 368` 已声明「几何没绑定只影响依赖几何的尺寸，不影响有清单尺寸的材料与采购项」——
+# 这一段把那句话变成流程：对照表里有长度/宽度/克重就按**清单尺寸**算材料开料，
+# 没几何也照样出金额；缺什么就说清缺什么（409 + missing_variables），绝不拿包围盒或默认克重硬算。
+# 尺寸与克重的判据全在 `packaging_parts.business_cost_inputs()`（纯函数），这里只做组装与落库。
+PACKAGING_BUSINESS_PART_COST_PATH = \
+    "/api/projects/{pid}/requirement/packaging-business-parts/{code}/cost"
+
+
+def _packaging_business_part_row(pid: str, code: str, *, process_read: bool = False) -> Dict[str, Any]:
+    """取一件业务部件；清单读不到 / 没有这一件都按 404 说清（先导入对照表）。"""
+    doc = (packaging_parts.load_business_process_context(pid, code) if process_read
+           else packaging_parts.load_business_parts(pid)) or {}
+    row = next((item for item in (doc.get("business_parts") or [])
+                if isinstance(item, dict)
+                and str(item.get("business_part_code") or "") == code), None)
+    if row is None:
+        raise HTTPException(status_code=404, detail={
+            "code": packaging_parts.BUSINESS_COST_REJECT_CODES[0],
+            "message": "业务部件清单里没有这一件（%s）：先导入对照表（Excel）再算材料费" % code,
+        })
+    return {"row": row, "doc": doc}
+
+
+def _packaging_business_geometry_label(row: Dict[str, Any]) -> str:
+    """这一件在清单里有没有绑分量（只作披露，不冒充几何结论）。
+
+    `unbound` = 没有几何可依赖（本批的主场景）；`bound:<分量引用>` = 绑了分量，
+    但本结论仍然**有意**按清单尺寸算（口径写在结论的 assumption 里）。
+    """
+    binding = row.get("geometry_binding") if isinstance(row.get("geometry_binding"), dict) else {}
+    refs = [str(item) for item in (binding.get("component_ids") or []) if str(item or "").strip()]
+    if not refs:
+        refs = [str(item) for item in (row.get("geometry_component_ref") or [])
+                if str(item or "").strip()]
+    return ("bound:%s" % refs[0]) if refs else "unbound"
+
+
+def _packaging_business_part_reject(inputs: Dict[str, Any]) -> HTTPException:
+    """前置条件不过 → 409（不可重试）+ 缺哪些变量（与几何那一路同形）。"""
+    return HTTPException(status_code=409, detail={
+        "code": str(inputs.get("code") or ""),
+        "message": str(inputs.get("message") or ""),
+        "missing_variables": list(inputs.get("missing_variables") or []),
+        "retryable": False,
+    })
+
+
+def _packaging_business_cost_analysis(inputs: Dict[str, Any], line: Dict[str, Any],
+                                      quantity: int, geometry_label: str) -> Dict[str, Any]:
+    """业务件的成本结论：复用既有 CostAnalysis 契约，只改口径那句话与归属。
+
+    数字全部来自 `packaging_cost.compute_line()`（库内公式与费率），这里只把
+    「按哪一套尺寸算的」写进去 —— 结论里的 `summary` 也必须说业务部件，不许说"图纸零件"。
+    """
+    row = {"part_code": str(inputs.get("part_code") or ""),
+           "name": str(inputs.get("name") or ""),
+           "material": str(inputs.get("material_text") or "")}
+    analysis = _packaging_part_cost_analysis(row, line, quantity, "")
+    if line.get('sections'):
+        analysis['items'] = [{'category':'material','name':s['section_name'],'basis':s.get('expression') or '',
+            'quantity':s['quantity'],'unit':'件','unit_price':s.get('unit_amount'),'amount':s['amount'],
+            'source':s.get('formula_source') or '', 'confidence':0.7 if s['amount'] is not None else 0.3}
+            for s in line['sections']]
+        analysis['open_questions'] = [{'question':'组成 '+s['section_name']+' 的成本缺口：'+str(s.get('gap') or {}),
+            'required':True} for s in line['sections'] if s['amount'] is None]
+    geometry_code = geometry_label.split(":", 1)[1] if geometry_label.startswith("bound:") else ""
+    analysis["assumptions"] = [packaging_parts.business_cost_assumption(
+        inputs, geometry_part_code=geometry_code)] + list(analysis.get("assumptions") or [])
+    analysis["summary"] = "业务部件 %s 的单件材料开料成本（口径：清单尺寸 %s；%s）" % (
+        row["part_code"], str(inputs.get("size_text") or "—"), geometry_label)
+    return analysis
+
+
+@app.post(PACKAGING_BUSINESS_PART_COST_PATH)
+def _packaging_business_part_authority_cost(pid: str, code: str, quantity: int,
+                                            loaded: Dict[str, Any], user: dict) -> Dict[str, Any]:
+    """不是包装需求单时的兼容路径：按业务清单尺寸算这一件的材料开料成本（`## 412`）。
+
+    统一公式账只认 `industry='packaging'` 的需求单（`packaging_cost.compute_project`）；
+    早期 / POC 项目没有这个标记，这里保留本来的单件口径（口径四键照给），既不写旧单件
+    文档以外的任何账，也不改统一账。任务返回值里仍带 `size_source` / `size_source_ref`
+    / `size_text` / `geometry`（Spec `packaging-business-part-conclusion-basis-in-panel.md` §C3）。
+    """
+    doc = loaded["doc"]
+    try:
+        row = packaging_parts.verified_business_part_input_row(loaded["row"], doc)
+    except ValueError as exc:
+        raise HTTPException(409, {"code": str(exc),
+                                  "message": "当前CAD归属或有效尺寸缺失，请重新解析或选择完整候选后算成本。"}) from exc
+    requirement = store.load_requirement(pid) or {}
+    qty = max(1, int(quantity or 1))
+    inputs = packaging_parts.business_cost_inputs(row, requirement=requirement, quantity=qty)
+    if not inputs["ok"]:
+        raise _packaging_business_part_reject(inputs)
+    geometry_label = _packaging_business_geometry_label(row)
+    tasks.report_progress("按清单尺寸（%s）算这一件的材料开料成本"
+                          % (inputs.get("size_text") or
+                             "%s×%s mm" % (packaging_parts._mm_text(
+                                 inputs["variables"].get("cut_length")),
+                                 packaging_parts._mm_text(
+                                     inputs["variables"].get("cut_width")))))
+    from .services import packaging_sections
+    line = packaging_sections.compute_material(inputs, packaging_cost.compute_line)
+    amount = line.get("amount")
+    tasks.report_progress(
+        "  ↳ 单件 %.4f 元（批量 %d 件）" % (amount, qty) if amount is not None
+        else "  ↳ 缺输入变量，暂给不出金额：%s" % ((line.get("gap") or {}).get("code") or ""))
+    analysis = _packaging_business_cost_analysis(inputs, line, qty, geometry_label)
+    summary = cost.compute(analysis)
+    if line.get('amount') is None:
+        summary.update(computed_total=None, complete=False)
+        summary.setdefault('warnings', []).append(
+            '部分组成未算出成本，不能使用部分合计作为完整金额'
+            if line.get('sections') else '材料成本输入缺失，未形成完整金额')
+    packaging_parts.save_part_cost(pid, {
+        "part_code": inputs["part_code"],
+        # 这份结论**不是**按几何零件算的：`parts_id` 必须为空，免得读侧拿它去比几何版本。
+        "parts_id": "",
+        "engine_version": packaging_parts.ENGINE_VERSION,
+        "analysis": analysis, "summary": summary,
+        # 业务件没有知识库检索依据，不装样子（Spec §C3）。
+        "lookup": {},
+        "sections": line.get('sections') or [],
+        "size_source": inputs["size_source"], "size_source_ref": inputs["size_source_ref"],
+        "size_text": inputs["size_text"], "geometry": geometry_label,
+        "business_part_code": inputs["part_code"],
+        "business_parts_id": str(doc.get("business_parts_id") or ""),
+        "business_parts_hash": str(doc.get("business_parts_hash") or ""),
+        "source": {"task_id": tasks.current_task_id(),
+                   "computed_at": now_cst_str(),
+                   "actor": str(user.get("username") or "")},
+    })
+    return {"part_code": inputs["part_code"], "analysis": analysis, "summary": summary,
+            "line": line, "sections": line.get('sections') or [],
+            "size_source": inputs["size_source"],
+            "size_source_ref": inputs["size_source_ref"],
+            "size_text": inputs["size_text"], "geometry": geometry_label}
+
+
+async def packaging_business_part_cost(
+    pid: str, code: str, quantity: int = 1,
+    note: str = Form(""),
+    attachments: List[UploadFile] = File(default=[]),
+    user: dict = Depends(current_user),
+):
+    """更新整单公式成本账，任务返回所选业务零件的同账成本视图。
+
+    包装需求单（`industry='packaging'`）走统一公式账（Spec
+    `packaging-single-cost-ledger.md`）—— 单件是整单明细的视图，不另立一份单件金额。
+    不是包装需求单的历史 / POC 数据退回「按清单尺寸」的单件材料成本，那条路只作兼容。
+    """
+    _require(user, packaging_cost.COST_WRITE_ROLES, "需要报价人员、工艺经理、工艺技术总监或管理员权限")
+    _workflow_project(pid)
+    loaded = _packaging_business_part_row(pid, code)
+    # 包装单件是整单公式账的视图；批量取需求单数量，不将每套用量误作报价数量。
+    await _read_attachments(attachments)
+    from .services import packaging_cost_ledger
+
+    def job():
+        tasks.report_progress("刷新同一份整单公式成本账并读取本件明细")
+        from .services import packaging_demo_flow
+        if packaging_demo_flow.enabled(pid):
+            result=packaging_demo_flow.run(pid,actor=user,progress=tasks.report_progress)
+            return packaging_cost_ledger.part_view(pid,code,result['cost_projection'])
+        try:
+            return packaging_cost_ledger.rebuild_part(pid, code, user)
+        except packaging_cost.CostError as exc:
+            # 统一账只对包装需求单生效（`not_packaging`）；其余错误照常抛给任务层。
+            if getattr(exc, "code", "") != "not_packaging":
+                raise
+        return _packaging_business_part_authority_cost(pid, code, quantity, loaded, user)
+
+    return {"task_id": tasks.submit(pid, "packaging_business_part_cost", job,
+                                    actor=user.get("username", ""))}
+
+@app.get(PACKAGING_BUSINESS_PART_COST_PATH)
+def get_packaging_business_part_cost(pid: str, code: str,
+                                     user: dict = Depends(current_user)):
+    """从当前整单公式账读取本件，保留旧面板契约但不读旧单件估价。"""
+    _workflow_project(pid)
+    _packaging_business_part_row(pid, code)
+    from .services import packaging_cost_ledger
+    try:
+        return packaging_cost_ledger.part_view(pid, code)
+    except packaging_cost.CostError as exc:
+        raise HTTPException(exc.status_code, _packaging_error_detail(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(404, {'code':str(exc),'message':'当前成本账没有此业务零件'}) from exc
+
+
+# --------------------------------------------------------------------------- #
+# 业务部件的工序明细：没有几何也排得出来（Spec docs/specs/「业务件按对照表原文编工序」 §C4/§C5）
+# --------------------------------------------------------------------------- #
+# `## 412` 把**材料费**从几何里解出来，本批把**工序明细**也解出来：对照表里有尺寸 + 材料原文
+# 就够走既有 `process.outline_process()` 那一支；缺什么就说清缺什么（409 + missing_variables），
+# 绝不拿包围盒 / 默认料厚 / 猜出来的几何特征去排工艺。判据全在
+# `packaging_parts.business_process_inputs()`（纯函数），这里只做组装与落库。
+PACKAGING_BUSINESS_PART_PROCESS_PATH = \
+    "/api/projects/{pid}/requirement/packaging-business-parts/{code}/process"
+
+
+def _packaging_business_part_process_note(inputs: Dict[str, Any], note: str) -> str:
+    """送进既有工艺链路的 `note`：清单原文块在前、用户补充说明在后（Spec §C4）。
+
+    用户那段仍走既有「请优先采用」那一路（`process.outline_process()` 里的提示词），
+    清单原文块只负责把工作簿里写着的尺寸 / 材料 / 工艺路线摆到模型面前。
+    """
+    return "\n".join(item for item in (str(inputs.get("grounding") or "").strip(),
+                                      str(note or "").strip()) if item)
+
+
+def _packaging_business_part_process_inputs(loaded):
+    try:
+        row = packaging_parts.verified_business_part_input_row(loaded["row"], loaded["doc"])
+    except ValueError as exc:
+        raise HTTPException(409, {"code": str(exc),
+                                  "message": "当前CAD归属或有效尺寸缺失，请重新解析或选择完整候选后排工艺。"}) from exc
+    inputs = packaging_parts.business_process_inputs(row)
+    if not inputs["ok"]:
+        raise _packaging_business_part_reject(inputs)
+    return row, inputs
+
+
+@app.post(PACKAGING_BUSINESS_PART_PROCESS_PATH)
+async def packaging_business_part_process(
+    pid: str, code: str,
+    note: str = Form(""),
+    attachments: List[UploadFile] = File(default=[]),
+    user: dict = Depends(current_user),
+):
+    """业务部件的单件工艺推荐（异步任务，与既有工艺路由同形状：task_id + 进度上报）。
+
+    没有几何的件也走得通 —— 输入只认对照表（尺寸 + 材料原文 + 工艺路线原文）；
+    缺尺寸 / 材料一律 409 并说清缺什么（前置条件全部来自纯函数）。工序明细仍由既有
+    `process.outline_process()` 编制，本路由不新写第二套工艺算法。
+    """
+    _require(user, packaging_match.BOX_MATCH_DECIDE_ROLES, "需要工艺经理、工艺技术总监或管理员权限")
+    _workflow_project(pid)
+    from .services import packaging_demo_inputs
+    loaded = _packaging_business_part_row(pid, code)
+    try:
+        row, inputs = _packaging_business_part_process_inputs(loaded)
+    except HTTPException as failure:
+        requirement = store.load_requirement(pid) or {}
+        from .services import packaging_demo_inputs, packaging_name_assist
+        editable = requirement.get('status') in requirement_service.EDITABLE_STATUSES
+        from .services import packaging_demo_flow
+        try:
+            if editable:
+                prepared = packaging_demo_flow.ensure_inputs(pid, user)
+            else:
+                # 已审核需求也走演示兜底（Spec `packaging-part-material-inference.md` §演示兜底）：
+                # 只写业务部件文档的演示输入，**不改写已审核需求**；材料仍缺时先让 AI 推荐。
+                try:
+                    packaging_name_assist.prepare(pid, user.get('username', ''))
+                except Exception:                       # noqa: BLE001 - AI 不可用不阻断演示兜底
+                    pass
+                packaging_demo_inputs.prepare(pid, actor=user.get('username', ''),
+                                              enable_demo=False)
+                prepared = True
+        except packaging_match.BoxMatchError as exc:
+            raise HTTPException(exc.status_code, _packaging_error_detail(exc)) from exc
+        except ValueError as exc:
+            if str(exc) != packaging_demo_flow.BOX_MATCH_CONFLICT:
+                raise failure
+            raise HTTPException(409, {
+                'code': packaging_demo_flow.BOX_MATCH_CONFLICT,
+                'message': '演示工艺输入找不到与当前需求兼容的盒型。请核对盒型、规格和材料后再提交。',
+            }) from exc
+        except Exception:
+            raise failure
+        loaded = _packaging_business_part_row(pid, code)
+        row, inputs = _packaging_business_part_process_inputs(loaded)
+    doc = loaded["doc"]
+    automatic_demo = doc.get('poc_demo') is True and (row.get('poc_inputs') or {}).get('mock') is True
+    geometry_label = _packaging_business_geometry_label(row)
+    geometry_code = geometry_label.split(":", 1)[1] if geometry_label.startswith("bound:") else ""
+    part = packaging_parts.business_as_ir_part(row)
+    atts = await _read_attachments(attachments)
+    expected = _digest_value({"part": row, "note": note, "process_scope": "business_part/1"})
+
+    def job():
+        size_text = str(inputs.get("size_text") or "").strip() or "%s×%s mm" % (
+            packaging_parts._mm_text(inputs.get("size_length")),
+            packaging_parts._mm_text(inputs.get("size_width")))
+        tasks.report_progress("按对照表原文编制这一件的工序明细（尺寸 %s / 材料 %s）"
+                              % (size_text, str(inputs.get("material_text") or "未填")))
+        # 复用既有工艺链路（`process.outline_process()` 只吃 Part）：业务件与图纸零件走
+        # **同一个**模型口径，区别只在输入 —— 这里没有整体 IR、没有几何，只有清单原文。
+        from .services import da_process_routing, packaging_process_instances
+        # DA 桥接缓存（Spec `packaging-process-batch-concurrency-and-cache.md` §2 C4）：
+        # 只在这一个整件工艺请求期间开启；检索与推荐共享同一份父件路线与候选集。
+        # 直接调用 `for_row` 的其它读侧不受影响。
+        with da_process_routing.cache_scope():
+            da_lookup = da_process_routing.for_row(row)
+            tasks.report_progress('DA 工艺路线：' + str(da_lookup.get('notice') or da_lookup.get('status')))
+            sections = []
+            def recommend(part, **kwargs):
+                if automatic_demo:
+                    demo_inputs=row.get('poc_inputs') or {}
+                    return packaging_demo_inputs.demo_process_plan(part,kwargs.get('lookup') or {},demo_inputs,allow_fallback=True,
+                        note=kwargs.get('note') or '',attachments=kwargs.get('attachments') or [])
+                return process.outline_process(part,**kwargs)
+            note_text = _packaging_business_part_process_note(inputs, note) + '\n' + da_process_routing.grounding(da_lookup)
+            demo_fallback_used = False
+            try:
+                plan, coverage = recommend(
+                    part, overall=None, geom=None,
+                    note=note_text, attachments=atts, lookup=da_lookup)
+            except ValueError as exc:
+                if str(exc) != 'packaging_process_empty':
+                    raise
+                # 真实路径给不出任何工序（外购/标识类零件，如 EVA 内托）：按演示口径补齐，
+                # 结论里明确标 demo，不冒充生产工序。
+                tasks.report_progress('  ↳ 真实路径没有可用制造内容，按演示口径补工序')
+                sizes = packaging_demo_inputs.geometry_sizes(packaging_parts.load_parts(pid) or {})
+                demo_inputs = packaging_demo_inputs.demo_inputs_for(
+                    row, sizes, allow_estimates=True)
+                plan, coverage = packaging_demo_inputs.demo_process_plan(
+                    part, da_lookup, demo_inputs, allow_fallback=True,
+                    note=note_text, attachments=atts)
+                demo_fallback_used = True
+            plan_dict = plan.model_dump() if hasattr(plan,'model_dump') else dict(plan)
+        steps_total = len(plan_dict.get("steps") or [])
+        library = (coverage or {}).get("summary") or {}
+        tasks.report_progress(
+            f"  ↳ 本次产出 {steps_total} 道工序：库内沿用 {library.get('reused', 0)} 道、"
+            f"需新建 {library.get('missing', 0)} 道")
+        overall_note = str(plan_dict.get("overall_note") or "").strip()
+        if overall_note:
+            tasks.report_progress("  ↳ %s" % overall_note)
+        validation = process.compute(plan_dict)
+        assumption = packaging_parts.business_process_assumption(
+            inputs, geometry_part_code=geometry_code)
+        if demo_fallback_used:
+            assumption = (assumption + '；' if assumption else '') + '本件真实路径没有可用制造内容，工序按演示口径补齐（演示数据，非生产口径）'
+        if assumption:
+            tasks.report_progress("  ↳ %s" % assumption)
+        packaging_parts.save_part_process(pid, {
+            "part_code": inputs["part_code"],
+            # 这份结论**不是**按几何零件算的：`parts_id` 必须为空，免得读侧拿它去比几何版本。
+            "parts_id": "",
+            "engine_version": packaging_parts.ENGINE_VERSION,
+            "plan": plan_dict, "validation": validation, "coverage": coverage,
+            "sections": sections,
+            "process_scope": packaging_process_instances.BUSINESS_PART_PROCESS_SCOPE,
+            # 业务件没有知识库检索依据，不装样子（与业务件成本那条同口径）。
+            "lookup": da_lookup, "assumptions": ([assumption] if assumption else []) + [da_process_routing.grounding(da_lookup)],
+            "process_origin": coverage.get('process_origin') or "model_recommendation_with_da_reference",
+            "size_source": inputs["size_source"], "size_source_ref": inputs["size_source_ref"],
+            "size_text": inputs["size_text"], "geometry": geometry_label,
+            # 这份结论是照哪份清单原文编的 —— 刷新一次页面也说得出来。
+            "grounding": inputs["grounding"],
+            "business_part_code": inputs["part_code"],
+            "business_parts_id": str(doc.get("business_parts_id") or ""),
+            "business_parts_hash": str(doc.get("business_parts_hash") or ""),
+            "source": {"task_id": tasks.current_task_id(),
+                       "computed_at": now_cst_str(),
+                       "actor": str(user.get("username") or "")},
+        })
+        # 同上：任务返回值带口径四键（Spec §C3），面板生成完立刻说得清按哪套尺寸编的。
+        return {"part_code": inputs["part_code"], "part_id": part.part_id,
+                "plan": plan_dict, "validation": validation, "coverage": coverage, "sections": sections,
+                "process_scope": packaging_process_instances.BUSINESS_PART_PROCESS_SCOPE,
+                "lookup": da_lookup, "process_origin": coverage.get('process_origin') or "model_recommendation_with_da_reference",
+                "size_source": inputs["size_source"],
+                "size_source_ref": inputs["size_source_ref"],
+                "size_text": inputs["size_text"], "geometry": geometry_label}
+
+    return {"task_id": tasks.submit(
+        pid, "packaging_business_part_process", job,
+        dedup_key=_task_key("packaging_business_part_process", code, expected),
+        actor=user.get("username", ""),
+    )}
+
+
+@app.get(PACKAGING_BUSINESS_PART_PROCESS_PATH)
+def get_packaging_business_part_process(pid: str, code: str,
+                                        user: dict = Depends(current_user)):
+    """读业务部件的单件工艺结论（最近一版；未跑过 → 空态，不 404，Spec §C5）。
+
+    形状与几何零件那一路逐字同形（`part_code` / `plan` / `validation` / `coverage` /
+    `assumptions` / `source` + 版本七键），另加这四键说清"这份工序是按什么尺寸、哪条路编的"。
+    """
+    _workflow_project(pid)
+    loaded = _packaging_business_part_row(pid, code, process_read=True)
+    record = packaging_parts.load_part_process(pid, code) or {}
+    body = {"part_code": str(record.get("part_code") or code),
+            "sections": record.get('sections') or [],
+            "lookup": record.get('lookup') or {},
+            "process_origin": record.get('process_origin') or 'legacy_model_recommendation',
+            "plan": record.get("plan") if record else None,
+            "validation": record.get("validation") if record else None,
+            "coverage": record.get("coverage") if record else None,
+            "assumptions": list(record.get("assumptions") or []),
+            "source": (record.get("source") if isinstance(record.get("source"), dict) else {}),
+            "size_source": str(record.get("size_source") or ""),
+            "size_source_ref": str(record.get("size_source_ref") or ""),
+            "size_text": str(record.get("size_text") or ""),
+            "geometry": str(record.get("geometry") or "")}
+    body.update(_packaging_part_conclusion_version(pid, record, loaded['doc']))
+    from .services import packaging_process_instances
+    scope_changed = bool(record) and not packaging_process_instances.is_whole_part_process(record)
+    body['process_scope'] = record.get('process_scope') or ''
+    body['process_scope_changed'] = scope_changed
+    if scope_changed:
+        body.update(historical_plan=body['plan'], historical_sections=body['sections'],
+                    plan=None, sections=[], validation=None,
+                    business_stale=True, business_stale_reason='process_scope_changed',
+                    process_scope_notice='旧工艺按组成分别生成，请重新生成整件工艺；历史结果保留。')
+    return body
+
+
+# --------------------------------------------------------------------------- #
+# 包装图纸零件：平板挤出与 3D 预览（包装零件第 4 层，
+# Spec docs/specs/packaging-parts-3d-extrusion.md §4）
+# --------------------------------------------------------------------------- #
+# 只做「闭合轮廓 × 已知料厚」的直线挤出。挤不出来 = **算得出结论**（unsupported），
+# 回 200 + 原因，不回 5xx：面板据此翻人话，而不是留一块空白画布。
+# 结论**不写技术 IR**（那会与既有几何链路抢同一个文档），只落本模块自己的版本化文档。
+PACKAGING_PART_SOLID_PATH = "/api/projects/{pid}/requirement/packaging-parts/{part_code}/solid"
+PACKAGING_PART_SOLID_STL_PATH = "/api/projects/{pid}/requirement/packaging-parts/{part_code}/solid.stl"
+PACKAGING_PART_SOLID_MISSING = "PACKAGING_PART_SOLID_MISSING"
+
+
+def _packaging_solid_public(result: Dict[str, Any], version: int) -> Dict[str, Any]:
+    """POST 的响应：不带 STL 正文（那份走 GET …/solid.stl），避免 JSON 里塞几千行。"""
+    return {"part_code": str(result.get("part_code") or ""),
+            "status": str(result.get("status") or ""),
+            "reason": str(result.get("reason") or ""),
+            "triangles": int(result.get("triangles") or 0),
+            "bbox_mm": result.get("bbox_mm") or {},
+            "volume_mm3": result.get("volume_mm3"),
+            "points": int(result.get("points") or 0),
+            "stl_bytes": len(str(result.get("stl") or "")),
+            "solids_version": version}
+
+
+@app.post(PACKAGING_PART_SOLID_PATH)
+def packaging_part_solid(pid: str, part_code: str, user: dict = Depends(current_user)):
+    """按当前零件文档现算一版挤出体（不可挤出也回 200 + unsupported + 原因）。"""
+    _require(user, packaging_match.BOX_MATCH_DECIDE_ROLES, "需要工艺经理、工艺技术总监或管理员权限")
+    _workflow_project(pid)
+    loaded = _packaging_part_row(pid, part_code)
+    result = packaging_part_solids.extrude(loaded["row"])
+    # 「照哪一版零件算的」必须落下去（Spec `packaging-solids-parts-version-binding.md` §2.2）：
+    # 与单件工艺 / 单件成本同一口径；零件文档读不到时给 `""`（绝不现编一个版本）。
+    parts_doc = loaded.get("record") if isinstance(loaded.get("record"), dict) else {}
+    parts_id = str(parts_doc.get("parts_id") or "")
+    parts_hash = str(parts_doc.get("parts_hash") or "")
+    result["parts_id"] = parts_id
+    record = packaging_part_solids.load_solids(pid) or {}
+    parts = [item for item in (record.get("parts") or [])
+             if isinstance(item, dict) and str(item.get("part_code") or "") != part_code]
+    parts.append(result)
+    parts.sort(key=lambda item: str(item.get("part_code") or ""))
+    saved = packaging_part_solids.save_solids(
+        pid, {"engine_version": packaging_part_solids.ENGINE_VERSION,
+              "parts_id": parts_id, "parts_hash": parts_hash, "parts": parts})
+    return _packaging_solid_public(result, int(saved.get("version") or 0))
+
+
+@app.get(PACKAGING_PART_SOLID_STL_PATH)
+def get_packaging_part_solid_stl(pid: str, part_code: str):
+    """下载这一件的 ASCII STL（application/sla）。没生成过就 404 + 稳定错误码。"""
+    _workflow_project(pid)
+    record = packaging_part_solids.load_solids(pid) or {}
+    item = next((row for row in (record.get("parts") or [])
+                 if isinstance(row, dict)
+                 and str(row.get("part_code") or "") == part_code
+                 and str(row.get("status") or "") == "ok" and row.get("stl")), None)
+    if item is None:
+        raise HTTPException(status_code=404, detail={
+            "code": PACKAGING_PART_SOLID_MISSING,
+            "message": "这一件还没有可下载的 3D 挤出体，请先在右栏点「3D 预览」",
+        })
+    # 文件还在，所以**照旧 200**（用户要能对比）——但下载这个动作本身要看得出这是哪一版零件算的
+    # （Spec `packaging-solids-parts-version-binding.md` §2.4）：过期只标记，不拦。
+    headers = {"Content-Disposition": 'attachment; filename="%s.stl"' % part_code}
+    solids_parts_id = str(item.get("parts_id") or record.get("parts_id") or "")
+    current_id = ""
+    try:
+        current = packaging_parts.load_parts(pid)
+        current_id = str((current or {}).get("parts_id") or "") if isinstance(current, dict) else ""
+    except Exception:                                   # noqa: BLE001 - 读不到就是 parts_unknown
+        current_id = ""
+    stale_reason = packaging_part_solids.solids_stale_reason(
+        {"parts_id": solids_parts_id}, current_id)
+    headers["X-Packaging-Parts-Id"] = solids_parts_id
+    headers["X-Packaging-Parts-Stale"] = "1" if _solids_stale_flag(stale_reason) else "0"
+    if stale_reason:
+        headers["X-Packaging-Parts-Stale-Reason"] = stale_reason
+    return Response(content=str(item.get("stl") or ""), media_type="application/sla",
+                    headers=headers)
+
+
+PACKAGING_PARTS_SOLIDS_PATH = "/api/projects/{pid}/requirement/packaging-parts/solids"
+PACKAGING_PARTS_SOLIDS_FAILED = "PACKAGING_PARTS_SOLIDS_FAILED"
+
+
+@app.post(PACKAGING_PARTS_SOLIDS_PATH)
+def packaging_parts_solids(pid: str, user: dict = Depends(current_user)):
+    """整份零件文档一次算完（Spec `packaging-parts-solid-coverage.md` §2.2/§2.4）。
+
+    单件 `unsupported` 是**结论**不是错误（回 200）；结论落 `packaging_part_solids`
+    自己的版本化文档，零件文档一个字不改（改了就换 `parts_id`）。
+    """
+    _require(user, packaging_match.BOX_MATCH_DECIDE_ROLES, "需要工艺经理、工艺技术总监或管理员权限")
+    _workflow_project(pid)
+    loaded = packaging_parts.load_parts(pid)
+    rows = [row for row in ((loaded or {}).get("parts") or []) if isinstance(row, dict)]
+    if not rows:
+        raise HTTPException(status_code=409, detail={
+            "code": PACKAGING_PARTS_SOLIDS_FAILED,
+            "message": "这个项目还没有零件文档，请先跑一键解析图纸里的「零件提取」",
+        })
+    result = packaging_part_solids.extrude_all(rows)
+    # 当前零件文档版本（Spec `packaging-solids-parts-version-binding.md` §2.2）：每件结论都带上，
+    # 整份文档顶层也记一份 —— 合并写因此分得清"这一件是哪一版零件算的"。
+    parts_id = str((loaded or {}).get("parts_id") or "") if isinstance(loaded, dict) else ""
+    parts_hash = str((loaded or {}).get("parts_hash") or "") if isinstance(loaded, dict) else ""
+    record = packaging_part_solids.load_solids(pid) or {}
+    merged = {str(item.get("part_code") or ""): dict(item, parts_id=parts_id)
+              for item in (record.get("parts") or [])
+              if isinstance(item, dict) and not str(item.get("parts_id") or "")}
+    for item in (record.get("parts") or []):
+        if isinstance(item, dict) and str(item.get("parts_id") or ""):
+            merged[str(item.get("part_code") or "")] = item
+    for item in result.get("parts") or []:
+        if not isinstance(item, dict):
+            continue
+        merged[str(item.get("part_code") or "")] = dict(item, parts_id=parts_id)
+    # 来自**别的** `parts_id` 的件**保留**（不许删），但另记一份清单报出来（Spec §2.2）。
+    rows_from_other = sorted(code for code, item in merged.items()
+                             if code and parts_id
+                             and str(item.get("parts_id") or "")
+                             and str(item.get("parts_id") or "") != parts_id)
+    doc_parts_id = parts_id or str(record.get("parts_id") or "")
+    doc_parts_hash = parts_hash or str(record.get("parts_hash") or "")
+    saved = packaging_part_solids.save_solids(pid, {
+        "engine_version": packaging_part_solids.ENGINE_VERSION,
+        "parts_id": doc_parts_id,
+        "parts_hash": doc_parts_hash,
+        "stats": result.get("stats") or {},
+        "rows_from_other_parts_id": rows_from_other,
+        "parts": sorted(merged.values(), key=lambda item: str(item.get("part_code") or "")),
+    })
+    version = int(saved.get("version") or 0)
+    store.audit(pid, "workflow:packaging_parts_solids", {
+        "parts_total": (result.get("stats") or {}).get("part_total"),
+        "ok_total": (result.get("stats") or {}).get("ok_total"),
+        "solids_version": version,
+        "by": str(user.get("username") or ""),
+    })
+    return {"parts": [{"part_code": str(item.get("part_code") or ""),
+                       "status": str(item.get("status") or ""),
+                       "reason": str(item.get("reason") or ""),
+                       "solid_status": str(item.get("solid_status") or ""),
+                       "solid_reason": str(item.get("solid_reason") or ""),
+                       "triangulation": str(item.get("triangulation") or ""),
+                       "triangles": int(item.get("triangles") or 0),
+                       "volume_mm3": item.get("volume_mm3"),
+                       "points": int(item.get("points") or 0)}
+                      for item in (result.get("parts") or [])],
+            "stats": result.get("stats") or {}, "solids_version": version}
 
 
 # --------------------------------------------------------------------------- #

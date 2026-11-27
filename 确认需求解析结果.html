@@ -534,6 +534,18 @@
     .list-footer-info { font-size: 12px; color: var(--text-tertiary); }
     .list-footer-info .count { color: var(--text-secondary); font-weight: 500; }
     .table-footer-note { margin-top: 8px; font-size: 12px; color: var(--text-tertiary); }
+    /* 包装第 3 步的人工毛利率入口（Spec `packaging-quote-card-sales-view-parity.md` C3：
+       毛利率输入必须保留；`packaging-online-two-dwg-flow-closure-20260929.md`：
+       系统不会默认填入费率）。与「成本加成率」是两个口径，文案必须区分。 */
+    .packaging-pricing-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 8px 0; }
+    .packaging-pricing-controls .packaging-margin-input,
+    .packaging-pricing-controls .btn { height: 36px; border-radius: 10px; }
+    .packaging-pricing-controls .packaging-margin-input {
+      width: 120px; padding: 0 10px; font: inherit; color: var(--text-primary);
+      border: 1px solid var(--border-secondary); background: var(--bg-page);
+    }
+    .packaging-pricing-controls label { font-size: 13px; color: var(--text-secondary); }
+    .packaging-pricing-hint { font-size: 12px; color: var(--text-tertiary); }
 
     /* 文档（报价单） */
     .doc-body { font-size: 13.5px; line-height: 1.8; color: var(--text-primary); padding: 4px 2px; }
@@ -576,6 +588,26 @@
       box-shadow: 0 2px 8px rgba(0,96,230,.30);
     }
     .btn-primary:hover:not(:disabled) { filter: brightness(1.06); }
+
+    .packaging-pricing-controls {
+      display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+      margin-bottom: 12px;
+    }
+    .packaging-pricing-controls .packaging-margin-input,
+    .packaging-pricing-controls .btn {
+      box-sizing: border-box; height: 36px; border-radius: 10px;
+      border: 1px solid var(--border-secondary); font-size: 14px;
+    }
+    .packaging-margin-input {
+      width: 100px; max-width: 100%; min-width: 0; padding: 0 10px;
+      background: var(--bg-page); color: var(--text-primary);
+    }
+    .packaging-margin-input:hover { border-color: var(--color-primary); }
+    .packaging-margin-input:focus-visible {
+      border-color: var(--color-primary);
+      outline: 2px solid var(--color-primary); outline-offset: 2px;
+    }
+    .packaging-pricing-controls .btn { padding: 0 14px; }
 
     /* 报价智能体强调控件（AI 徽标 / 当前步骤圆点 / 强行填满 / 确认下一步）：
        徽标与步骤圆点常态浅底蓝字描边，仅悬浮进入深蓝选中态；
@@ -722,6 +754,51 @@
     .oc-process-toggle:hover { background: color-mix(in srgb, var(--color-primary) 10%, transparent); border-radius: 4px; }
     .oc-process-toggle:focus-visible { outline: 2px solid color-mix(in srgb, var(--color-primary) 55%, transparent); outline-offset: 1px; }
     }
+    /* 行业下拉：唯一来源是 /api/meta 的 industries（cpq_industries.INDUSTRY_KEYS）。 */
+    .industry-select {
+      font-size: 11px; color: var(--text-secondary); background: var(--bg-subtle, #F9FAFB);
+      border: 0.5px solid var(--border-color); border-radius: 6px; padding: 3px 6px; margin-right: 8px;
+      max-width: 132px;
+    }
+
+    /* ---------- 快速报价工作区（批 3） ----------
+       注：本块刻意放在样式表末尾 —— 既有守卫 test_quote_tech_unified_tool_list_
+       conversation_red 按**行号**冻结了本文件里的 font-family 声明，插在中间会改行号。 */
+    .quick-quote-workspace {
+      padding: 12px 16px;
+      border-bottom: 0.5px solid var(--border-color);
+      background: var(--bg-page);
+      max-height: 42vh; overflow: auto; flex-shrink: 0;
+    }
+    .quick-quote-workspace .qq-ws-head {
+      display: flex; align-items: center; gap: var(--space-sm);
+      font-size: 13px; font-weight: 600; margin-bottom: 8px;
+    }
+    .quick-quote-workspace .qq-ws-head .qq-ws-hint {
+      font-weight: 400; color: var(--text-tertiary);
+    }
+    .quick-quote-workspace .qq-diff-table {
+      width: 100%; border-collapse: collapse; font-size: 13px;
+    }
+    .quick-quote-workspace .qq-diff-table th,
+    .quick-quote-workspace .qq-diff-table td {
+      text-align: left; padding: 7px 10px;
+      border-bottom: 0.5px solid var(--border-color);
+      vertical-align: top;
+    }
+    .quick-quote-workspace .qq-diff-table th {
+      color: var(--text-secondary); font-weight: 500; background: var(--bg-secondary);
+      white-space: nowrap;
+    }
+    .quick-quote-workspace .qq-diff-row.is-pending { background: #FFFBF0; }
+    .quick-quote-workspace .qq-diff-delta { color: var(--color-primary); font-weight: 600; }
+    .quick-quote-workspace .qq-pending {
+      margin-left: 6px; padding: 1px 6px; border-radius: 999px;
+      background: #FEF3C7; color: #92400E; font-size: 11px; font-weight: 500;
+    }
+    .quick-quote-workspace .qq-diff-empty td {
+      color: var(--text-tertiary); padding: 14px 10px;
+    }
 </style>
   <link rel="stylesheet" href="cpq_nav_bottom.css?v=navbottom1">
 </head>
@@ -777,6 +854,7 @@
           <span class="ai-badge">AI</span>
         </div>
         <div class="conn-status">
+          <select id="industrySelect" class="industry-select" title="报价行业（决定需求必填项与④产品技术参数的来源）"></select>
           <span class="conn-dot" id="connDot"></span>
           <span id="connText">连接中…</span>
         </div>
@@ -788,6 +866,7 @@
           <button class="quick-action-btn" id="qaStep" onclick="confirmStep()"><i class="ti ti-arrow-right"></i> 进入下一大步骤</button>
           <button class="quick-action-btn" id="qaPrev" onclick="goPrev()"><i class="ti ti-arrow-left"></i> 上一步</button>
           <button class="quick-action-btn" id="qaSend" onclick="wfOpenSendDefault()"><i class="ti ti-send"></i> 转交任务</button>
+          <button class="quick-action-btn" id="qaTechNew" onclick="wfOpenSend(false, 'tech_new_product')"><i class="ti ti-tools"></i> 转技术工艺</button>
         </div>
         <div class="attach-chips" id="attachChips"></div>
         <div class="chat-input-wrapper">
@@ -795,7 +874,7 @@
             <i class="ti ti-plus"></i>
           </button>
           <input id="chatFileInput" type="file" multiple hidden
-            accept=".doc,.docx,.pdf,.xls,.xlsx,.csv,.md,.txt,.json,.png,.jpg,.jpeg">
+            accept=".dwg,.dxf,.step,.stp,.stl,.sat,.sldprt,.doc,.docx,.pdf,.xls,.xlsx,.csv,.md,.txt,.json,.png,.jpg,.jpeg">
           <textarea class="chat-input" id="chatInput" rows="1" placeholder="输入您的消息…（Enter 发送，Shift+Enter 换行）"></textarea>
           <button class="chat-send" id="chatSend" onclick="sendFromInput()">
             <i class="ti ti-send"></i>
@@ -820,6 +899,13 @@
       </div>
 
       <div class="progress-bar" id="progressBar"></div>
+
+      <!-- 快速报价工作区（Spec docs/specs/quick-quote-3-field-workspace-and-delta-price.md
+           §2.6）：四列对比表「参数 / 基准案例 / 当前报价 / 差异价格」的落点。
+           默认隐藏，由 QuickQuoteWorkspace.show(rows) 展开；行数据只能来自后端
+           工作区（cpq_quick_quote_workspace.diff_table），本页不重算价格。 -->
+      <section class="quick-quote-workspace" id="quickQuoteWorkspace" hidden
+               aria-label="快速报价工作区"></section>
 
       <div class="results-area">
         <div class="results-header">
@@ -938,6 +1024,54 @@
   <!-- cpq_auth.js 必须在页面自己的脚本之前：它提供 cpqAuthFetch（统一带票），
        而页面初始化阶段就会请求 /agents/* 与技术工艺 /api/*。 -->
   <script src="cpq_auth.js"></script>
+  <!-- 快速报价面板（批 1 建、批 3 追加四列对比表 renderDiffTable）。
+       同源相对路径：8010 根上没有这个文件时会按既有规则转发给 tech_app 前端。 -->
+  <script src="/file-policy.js?v=20261015-2"></script>
+  <script src="quick-quote-panel.js?v=20261016-money2"></script>
+  <!-- 行业仅决定字段；包装使用共用报价分区，读取不触发定价。 -->
+  <script src="packaging-quote-workspace.js?v=20261016-rules2"></script>
+  <script>
+    /* 快速报价工作区的页面级入口（Spec 批 3 §2.6）：容器 + 展开/收起。
+       只做搬运：rows 由后端工作区（diff_table）给，金额与单位都已在行里排好版；
+       这里不读规则、不算价、不改值。数据没来时就明确说"还没读到"，不假装没有改动。 */
+    window.QuickQuoteWorkspace = {
+      containerId: 'quickQuoteWorkspace',
+      container: function () {
+        return document.getElementById('quickQuoteWorkspace');
+      },
+      show: function (rows, options) {
+        var box = this.container();
+        if (!box) return null;
+        options = options || {};
+        box.innerHTML = '';
+        var head = document.createElement('div');
+        head.className = 'qq-ws-head';
+        head.appendChild(document.createTextNode('参数对比'));
+        var hint = document.createElement('span');
+        hint.className = 'qq-ws-hint';
+        hint.textContent = options.hint
+          || '基准案例值 / 当前报价 / 差异价格；标「待确认」的行还没确认，不影响已确认报价。';
+        head.appendChild(hint);
+        box.appendChild(head);
+        var panel = window.QuickQuotePanel;
+        if (!panel || typeof panel.renderDiffTable !== 'function') {
+          var miss = document.createElement('div');
+          miss.className = 'qq-ws-hint';
+          miss.textContent = '快速报价面板未加载（quick-quote-panel.js），暂时无法显示对比表。';
+          box.appendChild(miss);
+          box.hidden = false;
+          return box;
+        }
+        box.appendChild(panel.renderDiffTable(rows || []));
+        box.hidden = false;
+        return box;
+      },
+      hide: function () {
+        var box = this.container();
+        if (box) { box.hidden = true; box.innerHTML = ''; }
+      }
+    };
+  </script>
   <script>
     'use strict';
 
@@ -947,6 +1081,8 @@
     const AGENT_URL = (localStorage.getItem('cpq:agentUrl') || (location.protocol === 'file:' ? 'http://127.0.0.1:47292' : '/agents/quote')).replace(/\/$/, '');
     const STEPS = ['确认需求配置', '工艺确认', '定价-利润加成', '报价-其他加价项', '报价方案', '输出报价单'];
     let FORMS = []; // 固定表单目录（写死的表结构，来自 /api/meta），用于预渲染骨架
+    let INDUSTRIES = [];       // 行业清单（唯一来源 /api/meta.industries，前端不许另写数组）
+    let CURRENT_INDUSTRY = ''; // 当前行业键（门禁必填项与④产品技术参数的来源）
 
     /* ================= 状态 ================= */
     let currentStep = 1;            // Agent 实际所在步骤
@@ -960,6 +1096,125 @@
 
     const $ = (id) => document.getElementById(id);
     const chatEl = $('chatMessages');
+
+    /* ================= 行业（门禁与④产品技术参数的唯一开关） ================= */
+    // 行业清单只能来自服务端（cpq_industries.INDUSTRY_KEYS 经 /api/meta 下发），
+    // 前端不写第二份行业数组；不带行业时后端落 DEFAULT_INDUSTRY。
+    function currentIndustry() {
+      const el = $('industrySelect');
+      const v = (el && el.value) ? String(el.value) : '';
+      return v || CURRENT_INDUSTRY || '';
+    }
+
+    // 行业是从「报价首页建单」带进来的：URL 管首次进入（?industry=），记忆键管刷新/回退。
+    // 两者都可能没有 —— 这时才落到服务端下发的默认行业。
+    function urlIndustry() {
+      try { return new URLSearchParams(location.search).get('industry') || ''; } catch (e) { return ''; }
+    }
+    function storedIndustry() {
+      try { return sessionStorage.getItem('cpq:industry') || ''; } catch (e) { return ''; }
+    }
+
+    /* 行业初始值只有这一处判定，优先级：卡片 > URL > 记忆键 > 服务端默认。
+       逐级先 trim + 小写（与 cpq_industries.normalize 同口径），非空且在服务端下发的
+       清单里才算有效；非法值（含历史键 flexible）视为该级缺失、继续往下找；
+       全部无效才落 defaultIndustry —— 不引入新默认，也不硬编码第二份行业清单。
+       纯函数：不读全局、不写全局，同样输入同样输出。 */
+    function resolveInitialIndustry(cardIndustry, urlIndustry, storedIndustry, defaultIndustry,
+                                    knownIndustries) {
+      const known = (Array.isArray(knownIndustries) ? knownIndustries : [])
+        .map(function (item) { return String(item || '').trim().toLowerCase(); })
+        .filter(Boolean);
+      const pick = function (raw) {
+        const value = String(raw || '').trim().toLowerCase();
+        return (value && known.indexOf(value) >= 0) ? value : '';
+      };
+      return pick(cardIndustry) || pick(urlIndustry) || pick(storedIndustry)
+        || String(defaultIndustry || '').trim().toLowerCase();
+    }
+
+    function industryLabel(key) {
+      const hit = INDUSTRIES.filter(function (item) { return String(item.key) === key; })[0];
+      return (hit && (hit.label || hit.key)) || key;
+    }
+
+    // 下拉改行业要一起做四件事：更新当前行业 → 写回记忆键 → 换 ④产品技术参数 表头 →
+    // 同步卡片。四件事必须同源，否则会出现「页面按包装算、卡片仍记半导体」这种半截状态。
+    // 事件只当触发信号，取值一律以下拉的当前值为准（程序化赋值不触发 change）。
+    function bindIndustrySelect(el, apply) {
+      return function () { apply(el.value || ''); };
+    }
+
+    /* 卡片里的行业才是这张单据的权威记录：打开已有卡片时以它为准（非空且合法才覆盖），
+       并给一条可见提示 —— 静默把用户刚选的行业改掉比不改更糟。老卡片没有行业
+       （cpq_wf 读回空串），此时保持请求级顺序（URL / 记忆键 / 默认）。 */
+    function applyCardIndustry(card) {
+      const value = String((card && card.industry) || '').trim().toLowerCase();
+      const known = INDUSTRIES.some(function (item) { return String(item.key) === value; });
+      if (!value || !known) return false;
+      const el = $('industrySelect');
+      const before = CURRENT_INDUSTRY;
+      CURRENT_INDUSTRY = value;
+      if (el) el.value = value;
+      if (before && before !== value && typeof addAiBubble === 'function') {
+        addAiBubble('本单行业：' + industryLabel(value) + '（以这张报价卡片已保存的行业为准）');
+      }
+      return true;
+    }
+
+    function renderIndustrySelect() {
+      const el = $('industrySelect');
+      if (!el) return;
+      el.innerHTML = INDUSTRIES.map(i =>
+        '<option value="' + escapeHtml(i.key) + '">' + escapeHtml(i.label || i.key) + '</option>').join('');
+      if (!CURRENT_INDUSTRY) CURRENT_INDUSTRY = (INDUSTRIES[0] && INDUSTRIES[0].key) || '';
+      el.value = CURRENT_INDUSTRY;
+      // ④产品技术参数的表头随行业换源：表头**只能**由服务端给（/api/meta?industry=），
+      // 前端不判断行业名、也不自己拼列。行数据由下一次 s1/s2_techparams 事件带回。
+      el.onchange = bindIndustrySelect(el, (industry) => {
+        CURRENT_INDUSTRY = industry || '';
+        try { sessionStorage.setItem('cpq:industry', CURRENT_INDUSTRY); } catch (e) {}
+        refreshIndustryForms(CURRENT_INDUSTRY);
+        wfSyncCard();
+      });
+    }
+
+    /* 固定表单目录按行业重取（Spec quick-quote-entry-routing-and-packaging-isolation §5）：
+       表结构只在服务端（`fixed_forms_catalog(industry)` 经 /api/meta?industry= 下发），
+       前端不判断行业名、也不自己拼列。包装工作台如果沿用 /api/meta（不带行业）那一份，
+       ④产品技术参数会停在默认行业的电池列上 —— 建单/切行业/恢复卡片时都必须重取一次。
+       拉不到就清空（宁可留原列，也不许编造列）。 */
+    async function refreshFixedFormsForIndustry(industry) {
+      try {
+        const meta = await cpqAuthFetch(
+          AGENT_URL + '/api/meta?industry=' + encodeURIComponent(industry)).then(r => r.json());
+        const byId = new Map((meta.forms || []).map(f => [f.section_id, f]));
+        FORMS.forEach(f => {
+          const got = byId.get(f.section_id);
+          if (/_techparams$/.test(f.section_id || '') && got) {
+            f.techparams_columns = got.techparams_columns || null;
+            f.techparams_source = got.techparams_source || '';
+            f.techparams_switched = !!got.techparams_switched;
+          }
+        });
+      } catch (e) {
+        FORMS.forEach(f => { if (/_techparams$/.test(f.section_id || '')) f.techparams_columns = null; });
+      }
+      // 已经预渲染出来的④空骨架就地换表头（有数据的表不动，避免抹掉用户填的值）
+      FORMS.filter(f => /_techparams$/.test(f.section_id || '') && f.techparams_columns).forEach(f => {
+        const sec = sections.get(f.section_id);
+        if (!sec || !sec.el) return;
+        const body = sec.el.querySelector('tbody');
+        if (body && body.rows.length) return;
+        renderTableSection({
+          step: f.step, section_id: f.section_id, title: f.title, editable: f.editable,
+          columns: f.columns || [], rows: [],
+          techparams_columns: f.techparams_columns, techparams_switched: !!f.techparams_switched,
+        });
+      });
+    }
+    // 既有调用点沿用的名字（同一份实现，不另写一遍）。
+    function refreshIndustryForms(industry) { return refreshFixedFormsForIndustry(industry); }
 
     /* ================= 工具函数 ================= */
     function escapeHtml(s) {
@@ -1018,6 +1273,36 @@
     }
 
     /* ================= 聊天渲染 ================= */
+    /* 首页带来的需求在工作台被输出两遍（Spec quick-quote-entry-routing-and-packaging-isolation
+       §3 末句）：一条是 boot() 的本地回显，一条是 runStep1 的 display 回显。boot 那条要记账，
+       runStep1 再要插同一条时直接跳过 —— 一次按钮触发只产生一条用户消息。
+       只豁免**那一条**（记一次就消费掉）：用户之后自己再发同样的话照常出气泡。 */
+    let INITIAL_REQUIREMENT_ECHO = '';
+    let INITIAL_REQUIREMENT_ECHO_PENDING = false;
+    function normRequirementEcho(text) {
+      return String(text == null ? '' : text).replace(/\s+/g, ' ').trim();
+    }
+    function markInitialRequirementEcho(text) {
+      const value = normRequirementEcho(text);
+      INITIAL_REQUIREMENT_ECHO = value;
+      INITIAL_REQUIREMENT_ECHO_PENDING = !!value;
+      return value;
+    }
+    function dedupeInitialRequirementEcho(text) {
+      const target = normRequirementEcho(text);
+      if (!target || !INITIAL_REQUIREMENT_ECHO_PENDING) return false;
+      if (target !== INITIAL_REQUIREMENT_ECHO) return false;
+      INITIAL_REQUIREMENT_ECHO_PENDING = false;   // 只豁免一次
+      const nodes = chatEl ? chatEl.querySelectorAll('.message.message-user .message-text') : [];
+      for (let i = 0; i < nodes.length; i += 1) {
+        if (normRequirementEcho(nodes[i].textContent) === target) {
+          if (typeof scrollChat === 'function') scrollChat();
+          return true;
+        }
+      }
+      return false;
+    }
+
     function addUserBubble(text) {
       const div = document.createElement('div');
       div.className = 'message message-user';
@@ -1226,18 +1511,31 @@
       }
       const rowTone = (value) => (/命中|可改制|可复用/.test(value) ? 'hit'
         : (/无同类件|未命中|按新制|未匹配/.test(value) ? 'miss' : ''));
+      // 状态展示行（统计 / 覆盖率 / 汇总陈述，## 142 §C）：只认这四类**封闭句式**，
+      // 任务步骤行（检索工艺库 / 查询条件 / 命中 … / 正在调用模型…）一律不沾边；
+      // 用 · 单独成一类，收尾时不翻 ✓。
+      const infoSentence = (value) => {
+        const line = String(value == null ? '' : value).trim();
+        if (!line) return false;
+        if (/^共\s*\d+\s*(道|个|条|项|处|种)/.test(line)) return true;
+        if (/^参数\s*\d+\s*条[、,，]\s*连接\s*\d+\s*处[、,，]\s*BOM\s*\d+\s*行/i.test(line)) return true;
+        if (/已给出（必填\s*\d+\s*\/\s*\d+）/.test(line)) return true;
+        if (/仍缺[:：]/.test(line)) return true;
+        return false;
+      };
       // 过程行：状态图标 + 原句标题；命中 / 未命中的颜色落在结论文字上。
       function makeItem(text, tone, sourceText) {
+        const info = infoSentence(text);
         const item = document.createElement('div');
         item.setAttribute('data-agent-role', 'tool-item');
-        item.setAttribute('data-state', 'running');
+        item.setAttribute('data-state', info ? 'info' : 'running');
         const row = document.createElement('div');
         row.className = 'oc-process-row';
         if (tone) row.classList.add(tone);
         const i = document.createElement('span');
         i.className = 'oc-process-dot';
         i.setAttribute('data-agent-role', 'tool-state-icon');
-        i.textContent = '○';
+        i.textContent = info ? '·' : '○';
         const s = document.createElement('span');
         s.className = 'oc-process-text';
         s.setAttribute('data-agent-role', 'tool-title');
@@ -1282,6 +1580,8 @@
     function markTraceDone(scope) {
       const root = scope || chatEl;
       root.querySelectorAll('[data-agent-role="tool-item"]').forEach(item => {
+        // 状态展示行（·）不参与收尾翻转（## 142 §C）：卡片成功后仍然是 ·。
+        if (item.getAttribute('data-state') === 'info') return;
         item.setAttribute('data-state', 'completed');
         const icon = item.querySelector('[data-agent-role="tool-state-icon"]');
         if (icon) icon.textContent = '✓';
@@ -1372,12 +1672,13 @@
       } else if (name === 'match_products') {
         // 这个工具内部直接查 Postgres（不经 sql_query），轨迹里要显式写明取数出处，
         // 否则只显示「调用 match_products…」，看不出到底有没有查库。
-        main = '产品匹配：查询产品参数值表（远程 Postgres）并做六维加权评分';
+        const packagingMatch = currentIndustry() === 'packaging';
+        main = packagingMatch ? '包装匹配：查询包装案例库并比较盒型、尺寸和材料' : '产品匹配：查询产品参数值表（远程 Postgres）并做六维加权评分';
         const cond = ['max_dimension', 'application_scope', 'operating_temperature',
                       'service_life', 'hermeticity']
           .filter(k => String(inp[k] || '').trim())
           .map(k => (CAND_REQ_LABEL[k] || k) + '=' + inp[k]).join('，');
-        source = 'SELECT * FROM product_para_value' + (cond ? '　｜匹配条件：' + cond : '');
+        source = packagingMatch ? '包装案例库（按包装行业隔离）' : 'SELECT * FROM product_para_value' + (cond ? '　｜匹配条件：' + cond : '');
       } else if (name === 'Read') {
         /* 这里唯一读得到的东西就是 DA 本体（业务对象 / 逻辑实体 / 属性）。
            对用户来说那是一份语义定义，不是磁盘上的文件 —— 思考过程里报一个
@@ -1434,6 +1735,11 @@
       FORMS.filter(f => f.step === n).forEach(f => {
         if (sections.has(f.section_id)) return; // 已有（可能 Agent 已填过）
         const ui = { step: f.step, section_id: f.section_id, title: f.title, editable: f.editable };
+        if (f.techparams_columns) {
+          // ④产品技术参数：表头由服务端按行业下发（包装是盒型库列，其余仍是 DA 成品参数字典）
+          ui.techparams_columns = f.techparams_columns;
+          ui.techparams_switched = !!f.techparams_switched;
+        }
         if (f.kind === 'form') {
           ui.action = 'render_form';
           ui.fields = (f.fields || []).map(x => ({ key: x.key, label: x.label, type: 'text', value: '' }));
@@ -1464,11 +1770,24 @@
       if (n === 1 && !STEP1_CTX_READY) {
         ensureStep1Context().then(ok => { if (ok && shownStep === 1) showStep(1); }).catch(() => {});
       }
+      // 第 5 步：把这一步的快照与**历史报价版本**一起补回来（只读；重开卡片要能打开旧版本）
+      if (n === 5 && n !== currentStep && currentSessionId && wfUser()) {
+        wfRestoreStepData(5).catch(() => {});
+      }
+      // 第 6 步不再反查技术项目读零件（Spec `packaging-quote-card-sales-view-parity.md` C2）：
+      // 零件 / 几何证据只在技术工艺侧 2.1 看板展示，销售卡片第 6 步只留报价内容。
       renderProgressBar();
       $('stepTitle').textContent = STEPS[n - 1];
       const viewingPast = (n !== currentStep);
       $('stepBadge').textContent = viewingPast ? '查看 / 编辑' : '进行中';
       sections.forEach(sec => { sec.el.style.display = (sec.step === n) ? '' : 'none'; });
+      syncSectionNumbers();
+      // 包装定价块按步骤显示（Spec `packaging-quote-card-sales-view-parity.md` C3）：它不属于
+      // 任何 FORMS 分区，以前不随步骤隐藏 —— 于是销售在第 6 步也看到它常驻。
+      const packagingQuotePanelEl = $('packagingQuotePanel');
+      if (packagingQuotePanelEl) {
+        packagingQuotePanelEl.style.display = packagingQuotePanelStepVisible(n) ? '' : 'none';
+      }
       const placeholder = $('panelPlaceholder');
       if (placeholder) placeholder.style.display = 'none';
       $('resultsContent').scrollTop = 0;
@@ -1524,9 +1843,17 @@
         if (secs.length) stepsData.push({ step: n, name: STEPS[n - 1], sections: secs });
       }
       if (!stepsData.length) { alert('还没有可导出的内容。'); return; }
+      // 导出前硬校验（Spec §4 / §5）：明细非空、数量/币种/单价有效、总金额可复算。
+      if (LAST_PACKAGING_PACKAGE && LAST_PACKAGING_QUOTE?.demo_only) {
+        await canCompleteQuoteStep(6, collectStepData(6));
+      }
+      const xc = assertQuoteExportable('document');
+      if (!xc.ok) { alert('还不能生成报价单：\n· ' + xc.problems.join('\n· ')); return; }
       const payload = {
         projectName: ($('projectName') && $('projectName').textContent) || '报价单',
         customer: '', projectCode: '', steps: stepsData,
+        session_id: currentSessionId,
+        industry: LAST_PACKAGING_PACKAGE ? 'packaging' : '',
       };
       if (be) be.disabled = true;
       try {
@@ -1554,6 +1881,9 @@
       const all = {};
       for (let n = 1; n <= STEPS.length; n++) Object.assign(all, collectStepData(n));
       if (!Object.keys(all).length) { alert('还没有可导入的内容。'); return; }
+      // 导入前硬校验（Spec §4 / §5）：与导出同一份判据，不允许空明细落库。
+      const xc = assertQuoteExportable();
+      if (!xc.ok) { alert('还不能导入数据库：\n· ' + xc.problems.join('\n· ')); return; }
       if (!confirm('把本次报价的全部表单数据导入目标数据库？')) return;
       addUserBubble('导入数据库');
       addAiBubble('🗄️ 开始导入数据库，共 ' + Object.keys(all).length + ' 个分区，逐个写入目标表…');
@@ -1561,7 +1891,8 @@
       try {
         const res = await cpqAuthFetch(AGENT_URL + '/api/import', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ sections: all, sid: currentSessionId }),
+          body: JSON.stringify({ sections: all, sid: currentSessionId,
+                                 industry: LAST_PACKAGING_PACKAGE ? 'packaging' : '' }),
         }).then(r => r.json());
         (res.results || []).forEach(r => {
           if (r.ok) addAiBubble((r.note ? '⏭️' : '✅') + ' **' + r.label + '** → `' + r.table + '`：' + (r.note || ('已写入 ' + r.rows + ' 行')));
@@ -1582,6 +1913,9 @@
     function saveStepEdits() {
       if (busy) return;
       const n = shownStep;
+      if(currentIndustry()==='packaging' && LAST_PACKAGING_PACKAGE && n>=3 && n<=5){
+        repricePackagingWorkspace(n);return;
+      }
       const data = collectStepData(n);
       const stepName = STEPS[n - 1];
       // 唯一 turn helper（隔离执行时退回底层气泡原语）：保存修改也是用户主动触发的新回合。
@@ -1603,6 +1937,36 @@
       return '';
     }
 
+    function syncSectionNumbers() {
+      const host = $('resultsContent');
+      if (!host) return;
+      const forms = typeof FORMS === 'undefined' ? [] : FORMS;
+      const ranks = new Map(forms.map((form, index) => [form.section_id, index]));
+      const entries = [...sections.entries()].filter(([, sec]) => sec.el.parentNode === host);
+      const templates = new Map(forms.map(form => [form.section_id, form]));
+      entries.forEach(([id, sec]) => {
+        if (templates.has(id)) sec.step = Number(templates.get(id).step);
+        sec.el.style.display = sec.step === shownStep ? '' : 'none';
+      });
+      const ordered = entries.slice().sort(([leftId, left], [rightId, right]) =>
+        Number(left.step) - Number(right.step)
+        || (ranks.get(leftId) ?? Number.MAX_SAFE_INTEGER) - (ranks.get(rightId) ?? Number.MAX_SAFE_INTEGER));
+      // 仅顺序确实不对时移动原节点，不重建输入、折叠状态或表格数据。
+      const nodes = new Set(ordered.map(([, sec]) => sec.el));
+      const actual = [...host.children].filter(node => nodes.has(node));
+      if (ordered.some(([, sec], index) => actual[index] !== sec.el)) {
+        ordered.forEach(([, sec]) => host.appendChild(sec.el));
+      }
+      const counts = new Map();
+      ordered.forEach(([, sec]) => {
+        const step = Number(sec.step);
+        const number = (counts.get(step) || 0) + 1;
+        counts.set(step, number);
+        const badge = sec.el.querySelector('.collapse-title .num');
+        if (badge) badge.textContent = String(number);
+      });
+    }
+
     function sectionShell(ui, kindIcon) {
       // 创建/复用 collapse-block 外壳，返回 content 容器
       let sec = sections.get(ui.section_id);
@@ -1614,18 +1978,19 @@
         sec = { el: block };
         sections.set(ui.section_id, sec);
       }
-      sec.step = ui.step;
-      sec.title = ui.title || sec.title || ui.section_id;
+      const template = (typeof FORMS === 'undefined' ? [] : FORMS).find(form => form.section_id === ui.section_id);
+      sec.step = Number(template ? template.step : ui.step ?? sec.step ?? shownStep);
+      sec.title = String(ui.title || sec.title || ui.section_id).replace(/^[\s①-⑳❶-❿]+/, '').trim();
       // 右侧一律可编辑：用户可点击任意分区修改（含系统计算项）
-      sec.editable = true;
+      sec.editable = (typeof currentIndustry==='function' && currentIndustry()==='packaging') ? ui.editable!==false : true;
       if (ui.status) sec.status = ui.status;
       if (ui.source) sec.source = ui.source;
-      const seq = [...sections.values()].filter(s => s.step === ui.step).indexOf(sec) + 1;
       sec.el.innerHTML =
         `<div class="collapse-header" onclick="this.parentElement.classList.toggle('open')">
           <div class="collapse-title">
-            <span class="num">${seq}</span>${escapeHtml(sec.title)}
-            ${ui.editable === false ? '<span class="readonly-chip">系统计算·可改</span>' : ''}
+            <span class="num"></span>
+            ${escapeHtml(sec.title)}
+            ${ui.editable === false ? '<span class="readonly-chip">'+(currentIndustry()==='packaging'?'系统计算':'系统计算·可改')+'</span>' : ''}
             ${statusChipHtml(sec.status)}
           </div>
           <i class="ti ti-chevron-down collapse-arrow"></i>
@@ -1639,7 +2004,8 @@
         src.querySelector('span').textContent = '数据来源：' + sec.source;
         content.appendChild(src);
       }
-      sec.el.style.display = (ui.step === shownStep) ? '' : 'none';
+      sec.el.style.display = (sec.step === shownStep) ? '' : 'none';
+      syncSectionNumbers();
       return sec;
     }
 
@@ -1663,6 +2029,20 @@
     }
 
     function renderFormSection(ui) {
+      // 只读字段（流程状态）：保留页面已有值、不覆盖（Spec §2.5）。旧值必须在
+      // sectionShell() 重建 DOM 之前读出来。
+      const keep = {};
+      const prev = sections.get(ui.section_id);
+      if (prev && prev.el) {
+        (ui.fields || []).forEach(f => {
+          if (!f || !f.readonly) return;
+          const el = prev.el.querySelector('[data-key="' + CSS.escape(f.key) + '"]');
+          if (!el) return;
+          const v = ('value' in el) ? el.value
+            : (el.dataset.value != null ? el.dataset.value : el.textContent);
+          if (v) keep[f.key] = v;
+        });
+      }
       const sec = sectionShell(ui);
       sec.kind = 'form';
       const content = sec.el.querySelector('.collapse-content');
@@ -1671,14 +2051,17 @@
       const fields = ui.fields || [];
       for (let i = 0; i < fields.length; i += 2) {
         const tr = document.createElement('tr');
-        for (const f of [fields[i], fields[i + 1]]) {
+        for (let f of [fields[i], fields[i + 1]]) {
           if (!f) { tr.insertAdjacentHTML('beforeend', '<td class="label"></td><td class="value"></td>'); continue; }
+          if (f.readonly) {
+            f = Object.assign({}, f, { value: (keep[f.key] != null ? keep[f.key] : (f.value || '')) });
+          }
           const label = document.createElement('td');
           label.className = 'label';
           label.innerHTML = (f.required ? '<span class="required">*</span>' : '') + escapeHtml(f.label);
           const value = document.createElement('td');
           value.className = 'value';
-          value.appendChild(makeFieldInput(f, sec.editable));
+          value.appendChild(makeFieldInput(f, f.readonly ? false : sec.editable));
           tr.appendChild(label); tr.appendChild(value);
         }
         table.appendChild(tr);
@@ -1697,7 +2080,8 @@
       }
     }
     function makeFieldInput(f, editable) {
-      const val = f.value == null ? '' : String(f.value);
+      const original = f.value == null ? '' : String(f.value);
+      const val = f.key==='所属组织' && original==='亿纬锂能' ? '裕同包装' : original;
       if (!editable) {
         const span = document.createElement('span');
         span.textContent = val || '—';
@@ -1708,13 +2092,14 @@
       let el;
       if (f.type === 'select' && Array.isArray(f.options)) {
         el = document.createElement('select');
-        for (const opt of f.options) {
+        const options=f.options.map(opt=>f.key==='所属组织'&&opt==='亿纬锂能'?'裕同包装':opt);
+        for (const opt of options) {
           const o = document.createElement('option');
           o.value = o.textContent = opt;
           if (opt === val) o.selected = true;
           el.appendChild(o);
         }
-        if (val && !f.options.includes(val)) {
+        if (val && !options.includes(val)) {
           const o = document.createElement('option');
           o.value = o.textContent = val; o.selected = true;
           el.appendChild(o);
@@ -1870,17 +2255,36 @@
       return tr;
     }
 
+    /* ④产品技术参数的表头：以服务端下发的 techparams_columns（按行业换源）为准。
+       仅当它与本次下发的行数据对齐（行里存在同名列）时才启用；对不齐说明这一行仍是
+       半导体/电池/电器的 DA 属性名口径，保留本分区既有列，保证三个行业逐字不变。 */
+    function techParamsColumnsOf(ui) {
+      const cols = Array.isArray(ui.techparams_columns) ? ui.techparams_columns : [];
+      if (!cols.length) return null;
+      const rows = Array.isArray(ui.rows) ? ui.rows : [];
+      if (!rows.length) {
+        // 空骨架没有行可以对齐：只有服务端明说这个行业的④事实源已换走，才换表头。
+        return ui.techparams_switched ? cols : null;
+      }
+      const first = rows[0] || {};
+      return cols.some(c => c && c.key && Object.prototype.hasOwnProperty.call(first, c.key))
+        ? cols : null;
+    }
+
     function renderTableSection(ui) {
       if (isBomSection(ui)) { renderBomTreeSection(ui); return; } // BOM 分区走树形显示
       const sec = sectionShell(ui);
       sec.kind = 'table';
-      sec.columns = ui.columns || [];
+      sec.columns = techParamsColumnsOf(ui) || ui.columns || [];
+      sec.fixedRows=['s3_markup','s4_markup','s5_detail'].includes(ui.section_id);
+      if(currentIndustry()==='packaging' && ui.section_id==='s5_detail')
+        sec.columns=sec.columns.map(c=>({...c,readonly:!['数量','折扣','税率'].includes(c.key)}));
       const content = sec.el.querySelector('.collapse-content');
       const table = document.createElement('table');
       table.className = 'list-table';
       const thead = document.createElement('thead');
       thead.innerHTML = '<tr>' + sec.columns.map(c => `<th>${escapeHtml(c.label)}</th>`).join('') +
-        (sec.editable ? '<th>操作</th>' : '') + '</tr>';
+        (sec.editable && !sec.fixedRows ? '<th>操作</th>' : '') + '</tr>';
       table.appendChild(thead);
       const tbody = document.createElement('tbody');
       for (const row of (ui.rows || [])) tbody.appendChild(makeTableRow(sec, row));
@@ -1890,9 +2294,9 @@
       const toolbar = document.createElement('div');
       toolbar.className = 'list-toolbar';
       toolbar.innerHTML =
-        (sec.editable ? '<a class="list-add-link" href="javascript:;"><i class="ti ti-plus"></i>新增</a>' : '<span></span>') +
+        (sec.editable && !sec.fixedRows ? '<a class="list-add-link" href="javascript:;"><i class="ti ti-plus"></i>新增</a>' : '<span></span>') +
         `<span class="list-footer-info">共 <span class="count">${(ui.rows || []).length}</span> 条</span>`;
-      if (sec.editable) {
+      if (sec.editable && !sec.fixedRows) {
         toolbar.querySelector('.list-add-link').onclick = () => {
           const blank = {};
           sec.columns.forEach(c => blank[c.key] = '');
@@ -1901,6 +2305,14 @@
         };
       }
       content.appendChild(toolbar);
+      if (['s3_markup','s4_markup'].includes(ui.section_id)) {
+        const recalculate=document.createElement('button');
+        recalculate.type='button';recalculate.className='btn btn-secondary';
+        recalculate.textContent='读取系统库并重算';recalculate.dataset.systemRuleStep=String(sec.step);
+        recalculate.disabled=busy || !WF.canEdit || sec.step!==currentStep;
+        recalculate.onclick=()=>runQuoteStepOnEntry(sec.step, true);
+        toolbar.prepend(recalculate);
+      }
       if (ui.footer) {
         const note = document.createElement('div');
         note.className = 'table-footer-note';
@@ -1912,11 +2324,12 @@
     function makeTableRow(sec, row) {
       const tr = document.createElement('tr');
       const recoCols = Array.isArray(row._reco) ? row._reco : []; // 后端标出的推荐值列
+      const readonlyCols = Array.isArray(row._readonly) ? row._readonly : []; // 只读列（流程状态）
       for (const c of sec.columns) {
         const td = document.createElement('td');
         const val = row[c.key] == null ? '' : String(row[c.key]);
         const reco = recoCols.includes(c.key);
-        if (sec.editable) {
+        if (sec.editable && !c.readonly && !readonlyCols.includes(c.key)) {
           const input = document.createElement('input');
           input.value = val;
           input.dataset.key = c.key;
@@ -1930,7 +2343,7 @@
         }
         tr.appendChild(td);
       }
-      if (sec.editable) {
+      if (sec.editable && !sec.fixedRows) {
         const td = document.createElement('td');
         td.innerHTML = '<button class="btn-delete"><i class="ti ti-trash"></i></button>';
         td.querySelector('button').onclick = () => {
@@ -1965,14 +2378,87 @@
     /* 第 1 步匹配上下文（需求全文 + Top3 推荐 + 销售经理选了谁）：
        随第 1 步快照落库（_match 键），第 2 步工艺经理开始时回显并支持改选 */
     let STEP1_MATCH = { text: '', ui: null, picked: '' };
+    /* 跨行业候选硬隔离（Spec quick-quote-entry-routing-and-packaging-isolation §5）：
+       包装项目里出现电池成品（成品编码 9100… / 取数表是 product_para_value）说明**服务端那条路
+       又串库了**。前端既不许把它渲染成可选产品，也不许默默过滤后当没事发生 —— 那等于替服务端
+       掩盖错误。这里拦下来并明确报错，让问题暴露在它该出现的地方。 */
+    const BATTERY_PRODUCT_TABLE = 'product_para_value';
+    const BATTERY_ROW_MARKERS = ['工作温度', '电压', '容量', '电芯', '电流'];
+    function candidateRowIndustry(row) {
+      return String((row && row.industry) || '').trim().toLowerCase();
+    }
+    function looksLikeBatteryRow(row) {
+      if (!row) return false;
+      const code = String(row.code || row.case_code || '').trim();
+      if (/^9\d{3}/.test(code)) return true;          // 电池成品编码段（9100…）
+      const detail = row.detail || {};
+      return BATTERY_ROW_MARKERS.some(k => Object.prototype.hasOwnProperty.call(detail, k));
+    }
+    function rejectCrossIndustryCandidates(ui) {
+      const industry = String(((typeof currentIndustry === 'function' ? currentIndustry() : '')
+        || CURRENT_INDUSTRY || '')).trim().toLowerCase();
+      const payloadIndustry = String((ui && ui.industry) || '').trim().toLowerCase();
+      const table = String((((ui || {}).source || {}).table) || '');
+      const rows = Array.isArray(ui && ui.products) ? ui.products.slice() : [];
+      if (industry !== 'packaging') return {ok: true, kept: rows, rejected: [], industry: industry};
+      if (payloadIndustry && payloadIndustry !== 'packaging') {
+        return {ok: false, kept: [], rejected: rows, industry: industry,
+                message: '服务端返回了跨行业候选（载荷行业：' + payloadIndustry + '），已全部拦截。'
+                         + '包装项目只认包装盒型候选，这是服务端错误（Spec §5），请联系管理员排查。'};
+      }
+      if (table === BATTERY_PRODUCT_TABLE) {
+        return {ok: false, kept: [], rejected: rows, industry: industry,
+                message: '服务端从电池成品参数表（' + BATTERY_PRODUCT_TABLE + '）取了候选，已全部拦截。'
+                         + '包装项目不允许查这张表（Spec §5），请联系管理员排查第 1 步的行业分流。'};
+      }
+      const kept = [], rejected = [];
+      rows.forEach(function (row) {
+        const rowIndustry = candidateRowIndustry(row);
+        if ((rowIndustry && rowIndustry !== 'packaging') || looksLikeBatteryRow(row)) rejected.push(row);
+        else kept.push(row);
+      });
+      return {ok: !rejected.length, kept: kept, rejected: rejected, industry: industry,
+              message: rejected.length
+                ? ('拦截了 ' + rejected.length + ' 条跨行业候选（包装项目只允许包装盒型）：'
+                   + '已不显示、也不可选用。这是服务端错误（Spec §5），请联系管理员排查。')
+                : ''};
+    }
+
+    function packagingMatchNotice(m) {
+      const reason = (m && m.new_tooling_reason) || '';
+      const best = (m && m.best) || {};
+      const score = best.total != null ? '最高候选得分 ' + escapeHtml(String(best.total)) + ' 分，' : '';
+      if (reason === 'size_out_of_range') {
+        return '⚠ ' + score + '但尺寸超出盒型库适用范围，当前没有可确认的现有盒型，需要新制评估。';
+      }
+      if (reason === 'no_box_type') return '⚠ 盒型库暂无可用盒型，需要新制评估。';
+      if (reason === 'all_rejected') return '⚠ 现有盒型候选均未通过适用条件，需要新制评估。';
+      if (reason === 'no_confirmable_candidate') return '⚠ 现有盒型没有可确认候选，需要新制评估。';
+      if (reason === 'missing_required_input') return '⚠ 包装匹配信息不完整，请先补齐必填需求。';
+      return '⚠ 盒型库中没有可确认的现有盒型，需要新制评估。';
+    }
+
     function renderCandidates(ui, opts) {
       opts = opts || {};
+      // 跨行业候选：先拦（Spec §5），载荷行业/取数表/行本身三处任一露馅都不渲染。
+      const scoped = rejectCrossIndustryCandidates(ui);
+      if (!scoped.ok) {
+        addErrorBubble(scoped.message || '服务端返回了跨行业候选，已全部拦截。');
+        return;
+      }
+      if (scoped.kept.length !== (Array.isArray(ui && ui.products) ? ui.products.length : 0)) {
+        ui = Object.assign({}, ui, {products: scoped.kept});
+        if (scoped.message) addErrorBubble(scoped.message);
+      }
       if (!opts.replay) {
         STEP1_MATCH.ui = ui;
         // 第 2 步回显只存用户实际输入的文字（不带附件正文/系统指令）
         const t = STEP1_LAST_DISPLAY || STEP1_LAST_REQ;
         if (t) STEP1_MATCH.text = t;
       }
+      // 非标判定（Spec §2.1）：第 2 步的只读汇总与出口都读这一份，不在前端另判。
+      STEP1_MATCH.nonstandard = ui.nonstandard || null;
+      WF.nonstandard = ui.nonstandard || null;
       const list = ui.products || [];
       const div = document.createElement('div');
       div.className = 'message message-ai cand-block';
@@ -1998,9 +2484,16 @@
         Object.entries(ui.weights || {}).map(([k, v]) => escapeHtml(k) + ' ' + escapeHtml(v)).join('、') +
         '</div>';
 
-      if (ui.below_threshold) {
+      if (ui.below_threshold && ui.industry !== 'packaging') {
         html += '<div class="cand-warn"><i class="ti ti-alert-triangle"></i> 最高分低于阈值 ' +
           ui.threshold + ' 分：' + escapeHtml(ui.advice || '') + '</div>';
+      }
+      // 盒型库接不住（Spec §2.5）：如实说明，并给「转技术工艺」出口，而不是照常画「选用」。
+      if (ui.industry === 'packaging' && ui.needs_new_tooling) {
+        html += '<div class="cand-warn">' + packagingMatchNotice({
+          industry: ui.industry, new_tooling_reason: ui.new_tooling_reason,
+          best: list[0] || null,
+        }) + '请转技术工艺新增盒型后再回到报价。</div>';
       }
       if (opts.repick && opts.picked) {
         html += '<div class="cand-sub" style="color:var(--color-primary,#0060E6)">' +
@@ -2028,11 +2521,13 @@
           }).join('') +
           '<td class="cand-ops">' +
           '<button class="cand-btn img" data-img="' + escapeHtml(p.code) + '"><i class="ti ti-photo"></i>图片</button>' +
-          ((opts.picked && p.code === opts.picked)
-            ? '<button class="cand-btn pick picked" disabled><i class="ti ti-check"></i>' +
-              (opts.repick ? '销售经理已选' : '已选用') + '</button>'
-            : '<button class="cand-btn pick" data-pick="' + i + '">' +
-              (opts.repick ? '<i class="ti ti-refresh"></i>改选此产品' : '<i class="ti ti-check"></i>选用') + '</button>') +
+          (ui.needs_new_tooling
+            ? '<button class="cand-btn pick" data-handoff="1"><i class="ti ti-tools"></i>采用</button>'
+            : ((opts.picked && p.code === opts.picked)
+              ? '<button class="cand-btn pick picked" disabled><i class="ti ti-check"></i>' +
+                (opts.repick ? '销售经理已选' : '已选用') + '</button>'
+              : '<button class="cand-btn pick" data-pick="' + i + '">' +
+                (opts.repick ? '<i class="ti ti-refresh"></i>改选此产品' : '<i class="ti ti-check"></i>选用') + '</button>')) +
           '</td></tr>';
         // 逐维度说明 + 告警（默认折叠在第二行，点总分展开）
         html += '<tr class="cand-why" data-why="' + escapeHtml(p.code) + '"><td></td><td colspan="' +
@@ -2086,6 +2581,10 @@
       div.querySelectorAll('[data-pick]').forEach(btn => {
         btn.onclick = () => pickProduct(list[Number(btn.dataset.pick)], div, btn);
       });
+      // 盒型库接不住：出口与按钮区同一个转交弹窗（预选「新增工艺」），不伪造盒型。
+      div.querySelectorAll('[data-handoff]').forEach(btn => {
+        btn.onclick = () => wfOpenSend(false, 'tech_new_product');
+      });
       scrollChat();
     }
     /* 选定产品 -> 确定性取数填表（纯 SQL，不消耗一次模型调用）：
@@ -2097,7 +2596,8 @@
       btn.innerHTML = '<i class="ti ti-loader-2"></i>取价中…';
       let d;
       try {
-        d = await cpqAuthFetch(AGENT_URL + '/api/product/pick?code=' + encodeURIComponent(p.code))
+        d = await cpqAuthFetch(AGENT_URL + '/api/product/pick?code=' + encodeURIComponent(p.code) +
+          '&industry=' + encodeURIComponent(currentIndustry()))
           .then(r => r.json());
       } catch (e) {
         d = { ok: false, error: '无法连接报价助手服务：' + e.message };
@@ -2124,6 +2624,8 @@
         renderTableSection({
           action: 'render_table', step: f.step, section_id: sid,
           title: f.title, editable: f.editable, columns: f.columns || [], rows: [row],
+          // ④产品技术参数：把后端按行业下发的表头一起传下去（表头以它为准）
+          techparams_columns: /_techparams$/.test(sid) ? (d.techparams_columns || null) : null,
         });
       });
       if (currentStep === 1) showStep(1);
@@ -2176,6 +2678,7 @@
     let STEP1_LAST_DISPLAY = ''; // 用户实际输入的文字（第 2 步回显用，不带附件正文/系统指令）
     let STEP1_REINPUT = false;   // true = 缺必备参数，下一条聊天输入按「补充需求」重新识别
     let STEP1_FORM_TASK = null;  // 待办的「智能体填表」任务（需求全文），识别通过后才发出
+    let STEP1_HINTED = new Set(); // 已提示过的「需求更像的行业」建议（同一会话同一建议只提示一次）
 
     // SSE 读取：把 text 事件流式写进气泡，stage 事件记成轨迹，返回最终 result
     async function _sseCall(url, body) {
@@ -2224,23 +2727,31 @@
       const act = addToolActivity('第 1 步 · 意图识别：检查需求信息是否齐全');
       showTyping();
       const d = await _sseCall(AGENT_URL + '/api/step1/match',
-        { phase: 'intent', text: text, sid: currentSessionId });
+        { phase: 'intent', text: text, sid: currentSessionId, industry: currentIndustry() });
       hideTyping();
       finishStreamBubble();
       setBusy(false);
       markTraceDone(chatEl);
       if (act) markTraceDone(act);
 
+      // 行业与需求不一致：只提示、不自动切换行业（Spec §3.4）；同一会话同一建议只提示一次。
+      if (d && d.industry_hint && d.industry_hint.text
+          && !STEP1_HINTED.has(d.industry_hint.suggested)) {
+        STEP1_HINTED.add(d.industry_hint.suggested);
+        addAiBubble(d.industry_hint.text);
+      }
+
       if (d && d.stage === 'intent') {     // 信息不齐：到此为止
         STEP1_REINPUT = true;
         const have = Object.entries(d.requirement || {})
           .map(([k, v]) => (CAND_REQ_LABEL[k] || k) + '：' + v).join('　');
+        // 必填项按行业由后端给出（缺什么说什么）；前端不再写死任何行业的字段口径。
+        const need = (d.required || []).join('、');
         addAiBubble('⚠ **需求信息不齐，暂不进行任何操作**（不查库、不推荐产品、不填表）——缺少：**' +
           (d.missing || []).join('、') + '**。\n\n' +
           (have ? '已识别到：' + have + '\n\n' : '') +
-          '产品匹配必须同时给出 **尺寸、应用范围/使用场景、工作温度** 三项。' +
-          '请直接在下方输入框补充缺失的参数（例如「尺寸约13*20，用于水表，工作温度28℃」），' +
-          '发送后会自动与已有需求合并并重新识别。');
+          (need ? '当前行业的必填项：**' + need + '**。' : '') +
+          '请直接在下方输入框补充缺失的参数，发送后会自动与已有需求合并并重新识别。');
         return null;
       }
       if (!d || !d.ok) {
@@ -2254,11 +2765,13 @@
     // ③ 产品匹配（纯查库 + 六维加权评分，不调模型）
     async function step1Match(req, comment) {
       setBusy(true);
-      const act = addToolActivity('第 1 步 · 产品匹配：查询产品参数值表（远程 Postgres）→ 六维加权评分',
-        'SELECT * FROM product_para_value');
+      const packagingMatch = currentIndustry() === 'packaging';
+      const act = addToolActivity(packagingMatch ? '第 1 步 · 包装匹配：查询包装案例库 → 盒型、尺寸和材料匹配' : '第 1 步 · 产品匹配：查询产品参数值表（远程 Postgres）→ 六维加权评分',
+        packagingMatch ? '包装案例库（按包装行业隔离）' : 'SELECT * FROM product_para_value');
       showTyping();
       const d = await _sseCall(AGENT_URL + '/api/step1/match',
-        { phase: 'match', requirement: req, comment: comment || '', sid: currentSessionId });
+        { phase: 'match', requirement: req, comment: comment || '', sid: currentSessionId,
+          industry: currentIndustry() });
       hideTyping();
       finishStreamBubble();
       setBusy(false);
@@ -2273,18 +2786,28 @@
         requirement: d.requirement || {}, products: d.products || [],
         weights: d.weights || {}, threshold: d.threshold,
         below_threshold: d.below_threshold, advice: d.advice,
+        industry: currentIndustry(), needs_new_tooling: d.needs_new_tooling,
+        new_tooling_reason: d.new_tooling_reason,
         all_count: d.all_count, source: d.source || {},
       });
-      let md = '🔎 已查库并完成六维加权评分：共评估 ' + (d.all_count || 0) + ' 个产品，推荐 Top' +
+      let md = (packagingMatch ? '🔎 已查包装案例库并完成盒型、尺寸和材料匹配：共评估 ' : '🔎 已查库并完成六维加权评分：共评估 ') + (d.all_count || 0) + ' 个产品，推荐 Top' +
         ((d.products || []).length) + '（见上表）。';
-      if (d.below_threshold) md += '\n\n⚠ ' + (d.advice || '无高度匹配标品，建议转入定制评估。');
+      const matchSummary = {
+        industry: currentIndustry(), needs_new_tooling: d.needs_new_tooling,
+        new_tooling_reason: d.new_tooling_reason,
+        best: (d.products || [])[0] || null,
+      };
+      if (d.below_threshold) md += '\n\n' + (packagingMatch
+        ? packagingMatchNotice(matchSummary)
+        : '⚠ ' + (d.advice || '无高度匹配标品，建议转入定制评估。'));
       md += '\n\n请在上方表格点「选用」确定产品（随后会自动带出参数与价格）。';
       addAiBubble(md);
       // 最高分低于阈值：这单靠标品接不住，给一个直达「新增工艺」的入口。
       // 光在文字里说一句"建议转定制"，销售还得自己想到去点转交、再从下拉里挑对选项。
       WF.matchResult = {
         below: !!d.below_threshold, best: (d.products || [])[0] || null,
-        threshold: d.threshold, advice: d.advice || '',
+        threshold: d.threshold, advice: d.advice || '', industry: currentIndustry(),
+        needs_new_tooling: d.needs_new_tooling, new_tooling_reason: d.new_tooling_reason,
       };
       if (d.below_threshold) showTechNewSuggestion(WF.matchResult);
       return true;
@@ -2329,7 +2852,12 @@
         STEP1_FORM_TASK = null;
         // kickoff / 表单通道的 User 文案就是 display；非空时必须先出用户气泡再出 Agent 卡。
         const shown = String(displayText || '').trim();
-        if (shown) {
+        // boot 已经把这段需求回显过了：这里不再插第二条（Spec §3 末句）。
+        // typeof 守卫：runStep1 会被离线走查单独抽出来跑（那种环境只带这一个函数），
+        // 少一个去重助手时按"没有回显过"处理，绝不让缺函数把整轮打断。
+        const echoedAlready = shown && typeof dedupeInitialRequirementEcho === 'function'
+          && dedupeInitialRequirementEcho(shown);
+        if (shown && !echoedAlready) {
           const say = (typeof beginUserTurn === 'function') ? beginUserTurn : addUserBubble;
           say(shown);
         }
@@ -2341,6 +2869,7 @@
 
     function applyUiEvent(ui) {
       try {
+        if(cardSnapshotSectionSkipped(ui.section_id,currentIndustry()))return;
         if (ui.action === 'set_step') { setStep(ui.step); return; }
         if (ui.action === 'chat_candidates') { renderCandidates(ui); return; }
         if (ui.action === 'focus_section') {
@@ -2396,6 +2925,7 @@
       if (qs) qs.disabled = lock;
       if (qp) qp.disabled = lock || currentStep <= 1;
       if (qsend) qsend.disabled = lock;          // 未登录连转交也不可用（转交需要账号）
+      const qtn = $('qaTechNew'); if (qtn) qtn.disabled = lock;  // 转技术工艺同样要登录
       const inp = $('chatInput');
       if (inp) {
         inp.disabled = GATE_BLOCKED;
@@ -2405,6 +2935,9 @@
       }
       const att = $('chatAttachBtn');
       if (att) att.disabled = GATE_BLOCKED;
+      document.querySelectorAll('[data-system-rule-step]').forEach(button=>{
+        button.disabled=lock || !WF.canEdit || Number(button.dataset.systemRuleStep)!==currentStep;
+      });
       // 自愈：一轮结束时若仍被锁着、但其实已登录，说明是之前某次状态拉取失败留下的陈旧锁，
       // 重新拉一次并复评，避免「智能体干完了、页面却动不了」。
       if (!v && GATE_BLOCKED && wfUser()) healGate();
@@ -2528,6 +3061,22 @@
     /* ================= 聊天附件上传（PDF / Word / Excel / 文本 均可解析） ================= */
     // 文本类浏览器直接读；PDF/Word/Excel 交后端 /api/extract 提取文字；其它类型只带文件名。
     let chatFiles = []; // { name, text|null, status:'parsing'|'ok'|'err', err, truncated }
+    async function restoreQuoteFiles(bindPending) {
+      if (bindPending) {
+        const refs = JSON.parse(sessionStorage.getItem('cpq:quoteFileRefs') || '[]');
+        if (refs.length) await wfApi('/wf/quote-files', {method:'POST',body:{bind:true,session_id:currentSessionId,refs}});
+        sessionStorage.removeItem('cpq:quoteFileRefs');
+      }
+      try {
+        const result = await wfApi('/wf/quote-files?session_id='+encodeURIComponent(currentSessionId));
+        chatFiles = (result.files || []).map(ref => ({name:ref.name,ref,text:null,status:'ok',err:null}));
+        renderAttachChips();
+      } catch(error) {
+        chatFiles=[];renderAttachChips();
+        if(bindPending)throw error;
+        addErrorBubble('报价进度已恢复，但原附件暂时无法读取：'+error.message+'。不会新建或覆盖原报价。');
+      }
+    }
     const TEXT_EXT = /\.(txt|md|csv|tsv|json|log)$/i;   // 浏览器可直接读
     const DOC_EXT = /\.(pdf|docx|xlsx)$/i;               // 交后端提取
     const MAX_EMBED = 200000;
@@ -2541,8 +3090,17 @@
       });
     }
     async function extractFileText(file) {
-      if (TEXT_EXT.test(file.name)) {
-        try { return { text: (await file.text()).slice(0, MAX_EMBED), err: null }; }
+      try{await window.CPQFilePolicy.ready;}catch(error){return {text:null,err:'文件能力配置读取失败，请刷新后重试'};}
+      const invalid=window.CPQFilePolicy.validate(file,'asset');if(invalid)return {text:null,err:invalid};
+      let ref;
+      try {
+        const saved = await wfApi('/wf/quote-files', {method:'POST',body:{name:file.name,data:await fileToBase64(file),session_id:currentSessionId}});
+        if (!saved.file) throw new Error(saved.error || '原文件保存失败');
+        ref = saved.file;
+      } catch (e) { return {text:null,err:e.message || '原文件保存失败'}; }
+      if(window.CPQFilePolicy.capability('quote_text',file.name).mode==='save_only')return {text:null,err:null,ref,notice:window.CPQFilePolicy.describe('quote_text',file.name)};
+      if (TEXT_EXT.test(file.name) || /\.(yaml|yml|ini)$/i.test(file.name)) {
+        try { return { text: (await file.text()).slice(0, MAX_EMBED), err: null, ref }; }
         catch (e) { return { text: null, err: '读取失败' }; }
       }
       if (DOC_EXT.test(file.name)) {
@@ -2553,9 +3111,9 @@
             body: JSON.stringify({ name: file.name, data: b64 }),
           });
           const d = await r.json();
-          if (d && d.ok) return { text: d.text, err: null, truncated: d.truncated };
-          return { text: null, err: (d && d.error) || '解析失败' };
-        } catch (e) { return { text: null, err: '无法连接解析服务（请确认 Agent 已启动）' }; }
+          if (d && d.ok) return { text: d.text, err: null, truncated: d.truncated, ref };
+          return {text:null,err:null,ref,notice:'原文件已保存，文字提取未成功：'+((d && d.error) || '未读到文字')};
+        } catch (e) { return {text:null,err:null,ref,notice:'原文件已保存，解析服务暂时不可用，可稍后重传重试'}; }
       }
       return { text: null, err: '该类型暂不支持提取文字' };
     }
@@ -2572,9 +3130,9 @@
         else if (f.status === 'ok') icon = 'ti-file-check';
         chip.innerHTML = '<i class="ti ' + icon + '"></i><span></span><i class="ti ti-x rm" title="移除"></i>';
         chip.querySelector('span').textContent = f.name;
-        chip.title = f.status === 'parsing' ? (f.name + '（解析中…）')
+        chip.title = f.notice || (f.status === 'parsing' ? (f.name + '（解析中…）')
           : f.status === 'err' ? (f.name + '（' + (f.err || '解析失败') + '）')
-          : (f.name + '（已解析 ' + (f.text ? f.text.length : 0) + ' 字' + (f.truncated ? '，已截断' : '') + '）');
+          : (f.name + (f.text ? '（已解析 '+f.text.length+' 字）' : '（原文件已保存，随项目交接）')));
         chip.querySelector('.rm').onclick = () => { chatFiles.splice(i, 1); renderAttachChips(); };
         box.appendChild(chip);
       });
@@ -2589,7 +3147,9 @@
         renderAttachChips();
         const res = await extractFileText(file);
         entry.text = res.text; entry.err = res.err; entry.truncated = res.truncated;
-        entry.status = res.text ? 'ok' : 'err';
+        entry.ref = res.ref;
+        entry.notice = res.notice;
+        entry.status = res.err ? 'err' : 'ok';
         renderAttachChips();
       }
       $('chatFileInput').value = '';
@@ -2602,7 +3162,7 @@
       for (const f of chatFiles.filter(f => f.text)) {
         msg += '\n--- 文件《' + f.name + '》内容' + (f.truncated ? '（内容较长，已截断）' : '') + ' ---\n' + f.text + '\n--- 文件结束 ---\n';
       }
-      const failed = chatFiles.filter(f => !f.text);
+      const failed = chatFiles.filter(f => f.status === 'err');
       if (failed.length) {
         msg += '\n（以下附件未能提取文字：' +
           failed.map(f => f.name + (f.err ? '（' + f.err + '）' : '')).join('、') +
@@ -2643,7 +3203,7 @@
     });
 
     // 快捷动作：强行把本大步骤所有表单/表格【填满】——查不到的也用知识+推理补上，无依据的标"（推测）"
-    function fillStepRecommend() {
+    async function fillStepRecommend() {
       if (busy) return;
       if (manualMode) { addAiBubble('当前为「无模型」模式，无法自动填写。请直接在右侧人工填写各字段。'); return; }
       const n = currentStep;
@@ -2651,6 +3211,18 @@
       // 唯一 turn helper：先出用户气泡，再出 Agent 卡（隔离执行时退回底层气泡原语）。
       const say = (typeof beginUserTurn === 'function') ? beginUserTurn : addUserBubble;
       say('强行填满第 ' + n + ' 步「' + name + '」的所有表单（含推测标记）。');
+      // 门禁：强行填满**不是**绕过步骤完成条件的后门（Spec §4）。这里同步读最近一次服务端判定
+      // （quoteCompletionGate / canCompleteQuoteStep 由「确认本步」写入缓存）：判定指出
+      // 「填表也修不了」的阻断（例如本单根本没有产品行、或明细在第 5 步确认后被改过）就停手，
+      // 把修复入口告诉用户；其余阻断照旧可以填（填表正是修它的手段）。
+      const gate = (typeof quoteCompletionGate === 'function') ? quoteCompletionGate(n) : null;
+      const blocked = (typeof quoteGateFillBlockers === 'function') ? quoteGateFillBlockers(gate) : [];
+      if (blocked.length) {
+        addAiBubble('⛔ 第 ' + n + ' 步「' + name + '」现在填也推不动：'
+          + blocked.map(b => b.message || b.code || '').join('；')
+          + (blocked[0].action ? '\n\n修复入口：' + blocked[0].action : ''));
+        return;
+      }
       sendToAgent(
         '【强行推荐】用户要求把当前第 ' + n + ' 步「' + name + '」的**所有固定分区的每一个字段/单元格都填满、绝不留空**：\n' +
         '1) 能从需求文档拿到的先填文档值；2) 文档没有的用 sql_query 查数据库补；3) 文档和库都没有的，' +
@@ -2677,6 +3249,12 @@
       }
       if (cur >= STEPS.length) {
         const done = '报价流程已完成。';
+        // 业务门禁（Spec §4）：拿不到服务端「可以完成」的判定就不推进，保留当前步骤并给修复入口。
+        const gate6 = await canCompleteQuoteStep(cur, collectStepData(cur));
+        if (!gate6.ok) {
+          addAiBubble('⛔ 第 ' + cur + ' 步「' + STEPS[cur - 1] + '」还不能确认：\n' + quoteGateText(gate6));
+          return;
+        }
         if (!(await wfCompleteStep(cur, collectStepData(cur)))) return;
         say(done);
         if (manualMode) {
@@ -2687,11 +3265,23 @@
         sendToAgent('【流程完成】用户确认结束本次报价流程，请做简短总结。', { echo: false, display: done });
         return;
       }
+      if(cur===5 && currentIndustry()==='packaging' && LAST_PACKAGING_QUOTE?.rule_pricing){
+        if(!(await repricePackagingWorkspace(5)))return;
+      }
       const data = collectStepData(cur);
       const stepName = STEPS[cur - 1];
       const next = cur + 1;
+      // 业务门禁（Spec §4）：第 3/4/5 步各有硬条件（要有正数基础成本 / 可解释的加价 / 有效明细）。
+      // 判定由服务端给（同一份 quote_step_completion_gate），前端提示与「强行填满」都不能代替它。
+      const gate = await canCompleteQuoteStep(cur, data);
+      if (!gate.ok) {
+        addAiBubble('⛔ 第 ' + cur + ' 步「' + stepName + '」还不能确认：\n' + quoteGateText(gate));
+        return;
+      }
       // 登录状态下先把本步落库（角色不符会被后端拒绝，拒绝则不推进）
       if (!(await wfCompleteStep(cur, data))) return;
+      // 第 5 步确认的那一版报价明细指纹：第 6 步据此判断「明细有没有被改过」（Spec §4）。
+      if (cur === 5) LAST_QUOTE_FINGERPRINT = quoteDetailFingerprint(quoteDetailRows());
       // 下一步不归我：右侧进度如实前进到下一步，但**左侧不开工**——只提醒推送，等接手人自己开始
       if (WF.pendingHandoff) {
         const h = WF.pendingHandoff;
@@ -2724,7 +3314,9 @@
       // 同一人顺流程继续做下一步：静默标记开工（无需再问一次「是否开始」）
       // 注意别写成 .then(wfRefresh)：那会把 wfStartStep 的返回值(true/false)当成 syncStep 传进去，
       // 误触发「按卡片纠正步骤 + 快照恢复」，把刚推进的步骤又拉回去、表格被旧快照覆盖。
-      wfStartStep(next, { silent: true }).then(() => wfRefresh());
+      const started = await wfStartStep(next, { silent: true });
+      await wfRefresh();
+      if (!started) { addErrorBubble('本步骤启动失败，请重新打开当前卡片后重试。'); return; }
       if (manualMode) {
         // 无模型模式：本地推进 + 静默落档（进度与数据进入历史/首页卡片，不调模型）
         sendToAgent('【人工确认】第 ' + cur + ' 步「' + stepName + '」已人工填写确认，进入第 ' + next + ' 步。数据(JSON)：\n' + JSON.stringify(data),
@@ -2741,14 +3333,9 @@
         );
         return;
       }
-      if (next === 3 || next === 4) {
-        // 定价-利润加成 / 报价-其他加价项：各一次流式大模型调用（规则取自数据库），不进智能体循环
-        runMarkupStep(next);
-        return;
-      }
-      if (next === 5) {
-        // 报价方案：纯前端用前面步骤的数据填两张表（报价明细为联动计算表），不调模型
-        fillStep5();
+      if (next >= 3 && next <= 6) {
+        // 共用进入执行入口：规则计算、方案汇总、文档生成；先恢复已保存结果。
+        await runQuoteStepOnEntry(next);
         return;
       }
       sendToAgent(
@@ -2804,6 +3391,7 @@
             customer: (sessionStorage.getItem('cpq:customer') || ''),
             project_name: (sessionStorage.getItem('cpq:projectName') || ''),
             current_step: step || currentStep,
+            industry: currentIndustry(),
           },
         });
         WF.card = d.card;
@@ -2828,6 +3416,11 @@
       try {
         const d = await wfApi('/wf/card?session_id=' + encodeURIComponent(currentSessionId));
         WF.card = d.card; WF.steps = d.steps || [];
+        if (WF.card && WF.card.project_name) $('projectName').textContent = WF.card.project_name;
+        // 卡片里的行业是本单权威记录：非空就压过 URL/记忆键，并给可见提示（不静默）
+        if (applyCardIndustry(WF.card)) {
+          try { sessionStorage.setItem('cpq:industry', CURRENT_INDUSTRY); } catch (e) {}
+        }
         WF.canEdit = !!d.can_edit; WF.needRole = d.need_role_name || '';
         WF.awaiting = !!d.awaiting_handoff;      // 本步已完成、还没推送出去
         WF.pendingTask = d.pending_task || null; // 已推送、等人领取
@@ -2845,6 +3438,19 @@
         // 交接过来的卡片：本地没有前面步骤的数据，从快照恢复（第 2 步还要据此沿用两张表）
         if (currentStep > 1) await ensureStep1Context();   // 第 1 步整步先在手
         if (CARRY_MAP[currentStep]) await ensureCarryData(currentStep);
+        if (currentIndustry() === 'packaging' && currentStep >= 3) {
+          // Restore the latest saved pricing, not only step 2's unpriced cost package.
+          for (let n = Math.min(currentStep, 5); n >= 2; n--) {
+            const restoreSession=currentSessionId,restoreRevision=PACKAGING_PRICING_REQUEST;
+            const saved = await wfApi('/wf/card/step-data?session_id=' +
+              encodeURIComponent(currentSessionId) + '&step_no=' + n);
+            if(currentSessionId!==restoreSession || PACKAGING_PRICING_REQUEST!==restoreRevision)break;
+            if (saved && saved.data && saved.data.packaging_package) {
+              await renderPackagingQuotePanel(saved.data);
+              if (saved.data.packaging_quote || n === 2) break;
+            }
+          }
+        }
       }
       wfRenderBar();
       wfMaybePromptStart();
@@ -2927,14 +3533,64 @@
        BOOT_PENDING：boot() 里 kickoff（需求全文）还没暂存好之前不许抢跑，
        否则新建报价会在没有需求内容的情况下开始第 1 步。 */
     let BOOT_PENDING = true;
+    let QUOTE_REPLAYING = false;
+    let QUOTE_RESUME_KEY = '';
     const WF_AUTO = { inflight: false, failedFor: '' };
+    const QUOTE_STEP_JOBS = new Map();
+    async function runQuoteStepOnEntry(step, force = false) {
+      if (step < 3 || step > 6 || step !== currentStep || manualMode ||
+          !WF.loaded || !WF.canEdit || WF.awaiting || WF.pendingTask ||
+          ['completed','awaiting_handoff'].includes(WF.card?.overall_status)) return false;
+      const session=currentSessionId,key=session+'#'+step;
+      if (QUOTE_STEP_JOBS.has(key)) return QUOTE_STEP_JOBS.get(key);
+      if (busy) return false;
+      const job=(async()=>{
+        await ensureStep1Context();
+        if (!extractSectionRows('s2_techparams').length) await wfRestoreStepData(2);
+        if (step>=4 && !extractSectionRows('s3_products').length) await wfRestoreStepData(3);
+        if (step>=5 && !extractSectionRows('s4_products').length) await wfRestoreStepData(4);
+        await ensureCarryData(step);
+        if (step>=5) await wfRestoreStepData(5);
+        if(currentSessionId!==session || currentStep!==step || !WF.canEdit) return false;
+        if (step===3 || step===4) {
+          if (!force && currentIndustry()==='packaging' && !PACKAGING_PRICING_DIRTY &&
+              LAST_PACKAGING_QUOTE?.rule_pricing?.stages?.[String(step)]) return true;
+          if (!force && currentIndustry()!=='packaging' && extractSectionRows('s'+step+'_markup').length) return true;
+          return runMarkupStep(step);
+        }
+        if (step===5) {
+          if (!force && (currentIndustry()!=='packaging' || (LAST_PACKAGING_QUOTE && !PACKAGING_PRICING_DIRTY)) &&
+              extractSectionRows('s5_detail').length &&
+              (collectStepData(5).s5_basic?.数据?.['报价单号'])) return true;
+          if (!fillStep5()) return false;
+          if (currentIndustry()==='packaging') return repricePackagingWorkspace(5);
+          return true;
+        }
+        const doc=sections.get('s6_doc');
+        if (!force && doc?.markdown?.trim()) return true;
+        beginUserTurn('生成第 6 步「输出报价单」。');
+        return sendToAgent('【开始步骤】当前为第6步「输出报价单」。只根据第5步已确认的报价方案生成报价单，调用 render_document（section_id=s6_doc）。禁止重新匹配产品、重新计算加价或回退步骤。已保存数据(JSON)：'+JSON.stringify(collectStepData(5)),
+          {echo:false,display:'生成报价单',step:6});
+      })();
+      QUOTE_STEP_JOBS.set(key,job);
+      try { return await job; }
+      catch(error) { if(currentSessionId===session)addErrorBubble('本步自动计算失败：'+(error.message||String(error)));return false; }
+      finally { if(QUOTE_STEP_JOBS.get(key)===job)QUOTE_STEP_JOBS.delete(key); }
+    }
     function wfMaybePromptStart() {
       const el = $('wfStartPrompt');
       if (el) el.remove();               // 旧版确认气泡（若有残留）一律清掉
       const u = wfUser();
       const need = u && WF.loaded && WF.canEdit && !WF.stepStarted && !WF.awaiting && !WF.pendingTask;
-      if (!need || BOOT_PENDING || busy) return;
       const key = (currentSessionId || '') + '#' + currentStep;
+      if (need === false && u && WF.loaded && WF.canEdit && WF.stepStarted && !WF.awaiting &&
+          !WF.pendingTask && currentStep>=3 && !BOOT_PENDING && !QUOTE_REPLAYING && !busy &&
+          !WF_AUTO.inflight && WF_AUTO.failedFor!==key && QUOTE_RESUME_KEY!==key) {
+        QUOTE_RESUME_KEY=key;
+        runQuoteStepOnEntry(currentStep);
+        return;
+      }
+      if (!need || BOOT_PENDING || busy || QUOTE_REPLAYING || QUOTE_RESUME_KEY === key) return;
       if (WF_AUTO.inflight || WF_AUTO.failedFor === key) return;   // 失败过就不无限重试
       WF_AUTO.inflight = true;
       addAiBubble('▶ 第 ' + currentStep + ' 步「' + STEPS[currentStep - 1] + '」由**' +
@@ -2981,6 +3637,7 @@
         return true;
       }
       const name = STEPS[step - 1];
+      if (step>=3 && step<=6) return runQuoteStepOnEntry(step);
       // 唯一 turn helper：开始某一步也是用户主动触发的新回合（隔离执行时退回底层气泡原语）。
       const say = (typeof beginUserTurn === 'function') ? beginUserTurn : addUserBubble;
       say('开始第 ' + step + ' 步「' + name + '」。');
@@ -2996,29 +3653,6 @@
           `第 1 步的需求描述与产品推荐表已回显在左侧、产品信息列表与产品技术参数已沿用到右侧，` +
           `你无需查库或填表，只用一句话提示用户核对（如工艺上有问题可在左侧改选产品）后点「进入下一大步骤」即可。`,
           { echo: false, display: '开始第 2 步', step: 2 });
-        return true;
-      }
-      if (step === 5) {
-        // 报价方案：纯前端填写（不调用智能体）。接手人本地可能没数据，先把前面步骤恢复齐：
-        // ① 第 1 步快照（s1_basic 税率/币种等）→ ② 产品沿用 → ③ 第 3/4 步确认快照（含加价）覆盖
-        await ensureStep1Context();
-        if (!extractSectionRows('s4_products').length) {
-          await ensureCarryData(4);
-          await wfRestoreStepData(3);
-          await wfRestoreStepData(4);
-        }
-        fillStep5();
-        return true;
-      }
-      if (step === 3 || step === 4) {
-        // 定价/加价：一次流式大模型调用。
-        // ⚠️ 顺序要紧：先把第 1 步整步上下文与上一步的产品快照恢复回来，**再**沿用到本步 ——
-        // 反过来的话第 4 步会从第 1 步的原始行带入，把第 3 步算出的利润加成丢掉。
-        await ensureStep1Context();                       // 测算基本信息/目的地/付款/物流…
-        if (!extractSectionRows('s2_techparams').length) await wfRestoreStepData(2);
-        if (step === 4 && !extractSectionRows('s3_products').length) await wfRestoreStepData(3);
-        if (CARRY_MAP[step]) await ensureCarryData(step);
-        runMarkupStep(step);
         return true;
       }
       // 其余步骤：接手人本地可能没有前面步骤的数据，先恢复并把选定产品带入该步的产品表
@@ -3109,6 +3743,15 @@
             _match: { text: STEP1_MATCH.text, ui: STEP1_MATCH.ui, picked: STEP1_MATCH.picked },
           });
         }
+        // 第 5 步「报价方案」确认：把这一版报价随快照带回卡片 —— 后端据此落一版
+        // （只增不改、同指纹幂等、换成本出新版，Spec packaging-quote-version-persistence §2.1）。
+        // 定价发生在浏览器（服务端定价接口是只读的），不带回去服务端就无从知道"这一版算的是什么"。
+        if (step >= 3 && LAST_PACKAGING_PACKAGE) {
+          data = Object.assign({}, data || {}, {
+            packaging_package: LAST_PACKAGING_PACKAGE,
+            packaging_quote: LAST_PACKAGING_QUOTE,
+          });
+        }
         const d = await wfApi('/wf/card/step-done', {
           method: 'POST',
           body: { session_id: currentSessionId, step_no: step, snapshot: JSON.stringify(data || {}) },
@@ -3134,14 +3777,17 @@
       div.id = 'wfTechNewBubble';
       div.setAttribute('data-agent-card', '');
       div.setAttribute('data-status', 'completed');
+      const notice = m.industry === 'packaging'
+        ? packagingMatchNotice(m)
+        : '<b>⚠ 最高匹配分 ' +
+          escapeHtml(String(best.total != null ? best.total : '—')) + ' 分，低于 ' +
+          escapeHtml(String(m.threshold != null ? m.threshold : 70)) + ' 分</b><br>' +
+          escapeHtml(m.advice || '无高度匹配标品。');
       div.innerHTML =
         '<div class="message-label" data-agent-role="header">'
         + '<span data-agent-role="identity">报价单智能体</span></div>'
         + '<div class="message-text" data-agent-role="body">' +
-        '<div style="margin-bottom:8px"><b>⚠ 最高匹配分 ' +
-        escapeHtml(String(best.total != null ? best.total : '—')) + ' 分，低于 ' +
-        escapeHtml(String(m.threshold != null ? m.threshold : 70)) + ' 分</b><br>' +
-        escapeHtml(m.advice || '无高度匹配标品。') +
+        '<div style="margin-bottom:8px">' + notice +
         '建议交给<b>工艺经理新增产品</b>：由他据本单需求做图纸解析与工艺测算，' +
         '出新成品编码后再回到报价。</div>' +
         '<button id="wfKindHandoffBtn" style="padding:7px 16px;margin-right:8px;border:none;' +
@@ -3162,6 +3808,158 @@
       scrollChat();
     }
 
+    /* ---------------- 工艺回传的「待确认」结果（Spec §2.4） ----------------
+       技术工艺确认/成本回传后，报价任务 payload 里带 tech_result + needs_confirmation=true。
+       这里渲染一块**只读**卡片 + 一个「确认写入」动作：价格只提示销售确认，不自动替换；
+       只有 applyTechResult() 会写 s1_products / s1_techparams（写入集中在这一处）。 */
+    function techResultSummary(result) {
+      if (!result || typeof result !== 'object') return '';
+      const bits = [];
+      const code = result.code || result.product_code || result.box_type_code;
+      if (code) bits.push('成品/盒型编码：' + code);
+      if (result.name) bits.push('名称：' + result.name);
+      const unitCost = result.unit_cost ?? result.packaging_package?.cost?.total_cost ?? result.cost?.total_cost ?? result.cost?.total;
+      if (unitCost !== undefined && unitCost !== null) bits.push('单件成本：' + unitCost);
+      const rows = result.products || result.products_rows || [];
+      if (rows.length) bits.push('产品行：' + rows.length + ' 条');
+      if (result.techparams_row) bits.push('技术参数：1 行');
+      return bits.join('；') || '（技术工艺回传结果，详见任务卡）';
+    }
+
+    function renderTechResultCard(task) {
+      const payload = (task && (task.payload || task.data)) || {};
+      const result = payload.tech_result;
+      if (!result || payload.needs_confirmation !== true) return false;
+      const old = document.getElementById('wfTechResultBubble');
+      if (old) old.remove();
+      const div = document.createElement('div');
+      div.className = 'message message-ai';
+      div.id = 'wfTechResultBubble';
+      div.setAttribute('data-agent-card', '');
+      div.setAttribute('data-status', 'completed');
+      div.innerHTML = '<div class="message-label" data-agent-role="header">'
+        + '<span data-agent-role="identity">报价单智能体</span></div>'
+        + '<div class="message-text" data-agent-role="body">'
+        + '<div style="margin-bottom:8px"><b>工艺回传结果（待确认）</b><br>'
+        + escapeHtml(techResultSummary(result)) + '<br>'
+        + '<span style="color:var(--text-secondary,#64748b)">确认写入前不会改动报价单的价格；'
+        + '目标行已有值时先提示两组值，由你决定。</span></div>'
+        + '<button id="wfTechResultApplyBtn" style="padding:7px 16px;border:none;border-radius:8px;'
+        + 'background:var(--color-primary);color:#fff;font-size:13px;font-weight:600;cursor:pointer">'
+        + '<i class="ti ti-check"></i> 确认写入</button></div>';
+      chatEl.appendChild(div);
+      document.getElementById('wfTechResultApplyBtn').onclick = () => applyTechResult(result, task);
+      scrollChat();
+      return true;
+    }
+
+    /* 唯一写入点：只有销售点了「确认写入」才把工艺回传结果写进报价单
+       （s1_products / s1_techparams），且已有值先提示两组值，绝不静默替换（Spec §2.4）。 */
+    async function applyTechResult(result, task) {
+      if (!result || typeof result !== 'object') return false;
+      /* 财务/技术回传的成本要落成**结构化**的一条（不是只写备注；Spec
+         `e2e-quote-session-and-completion-closure.md` §3）：字段名与缺口数由服务端
+         `cpq_agent_server.normalize_finance_handoff` 归一（unit_cost / cost_fingerprint /
+         gap_count / provisional 等）。拿不到归一结果时照旧写原值，不丢数字、也不假装正式。 */
+      let finance = null;
+      try {
+        const norm = await cpqAuthFetch(AGENT_URL + '/api/quote/cost-handoff', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ session_id: currentSessionId, source_task_id: (task && task.task_id) || '',
+                                 payload: { tech_result: result } }),
+        }).then(r => r.json());
+        finance = (norm && norm.cost) || null;
+      } catch (e) { finance = null; }
+      let rows = result.products || result.products_rows || [];
+      const packageData = result.packaging_package || (result.industry === 'packaging' ? result : null);
+      if (!rows.length && packageData && finance && finance.unit_cost != null) {
+        const req = packageData.requirement || {}, box = packageData.box_type || {};
+        rows = [{'产品系列':'包装','成品编码':box.confirmed_box_type || req.box_type || '',
+          '成品描述':req.packaging_product_name || result.product_name || '',
+          '数量':finance.quantity,'基础成本':finance.unit_cost,'币种':finance.currency,
+          '成本指纹':finance.cost_fingerprint,'成本状态':finance.provisional ? '暂估' : '正式'}];
+      }
+      const params = result.techparams_row || result.techparams || null;
+      const targets = [];
+      if (rows.length) targets.push(['s1_products', Object.assign({}, rows[0])]);
+      if (params && Object.keys(params).length) targets.push(['s1_techparams', Object.assign({}, params)]);
+      if (!targets.length) {
+        addErrorBubble('工艺回传结果里没有可写入的产品行或技术参数，未做任何改动。');
+        return false;
+      }
+      // 成本回传只更新基础成本，不能把成本/主数据单位成本当成销售售价。
+      // 财务回传的单位成本落成**基础成本**（第 3 步门禁认的就是这一列的正数），
+      // 并带上暂估标记与缺口数：有缺口时按 POC 允许流转，但绝不能标成正式成本（Spec §3 / §4）。
+      if (finance && finance.unit_cost != null && targets[0][0] === 's1_products') {
+        targets[0][1]['基础成本'] = String(finance.unit_cost);
+        if (finance.cost_fingerprint) targets[0][1]['成本指纹'] = String(finance.cost_fingerprint);
+        if (finance.provisional) {
+          targets[0][1]['成本状态'] = '暂估';
+          addAiBubble('⚠️ 这条成本是**暂估**（缺口 ' + (finance.gap_count || 0) +
+                      ' 项，来源任务 ' + (finance.source_task_id || '—') + '）。可以按 POC 继续，' +
+                      '但正式报价前必须补齐缺口。');
+        }
+      } else if (finance && finance.unit_cost == null) {
+        addAiBubble('⚠️ 回传里没有可用的单位成本（缺 ' + ((finance.missing || []).join('、') || '—') +
+                    '），未写入基础成本 —— 不猜数字。');
+      }
+      const conflicts = [];
+      targets.forEach(([sid, row]) => {
+        const cur = extractSectionRows(sid)[0] || {};
+        if (packageData && sid === 's1_products') {
+          // 只更新成本，不改变销售已有售价/毛利/加价；其余产品信息也保留。
+          Object.keys(cur).forEach(key => { if (!(key in row)) row[key]=cur[key]; });
+        }
+        Object.keys(row || {}).forEach(k => {
+          const before = cur[k];
+          if (String(before == null ? '' : before).trim() && String(before) !== String(row[k])) {
+            conflicts.push(sid + '｜' + k + '：现有「' + before + '」→ 工艺回传「' + row[k] + '」');
+          }
+        });
+      });
+      if (conflicts.length &&
+          !confirm('以下单元格已有值，确认用工艺回传结果替换？\n\n' + conflicts.join('\n'))) {
+        return false;
+      }
+      try {
+        const received=await wfApi('/wf/card/cost-apply',{method:'POST',body:{session_id:currentSessionId,task_id:task.task_id}});
+        if (received.products && received.products.length) {
+          const form=FORMS.find(f=>f.section_id==='s1_products');
+          if(form)renderTableSection({action:'render_table',step:form.step,section_id:'s1_products',title:form.title,editable:form.editable,columns:form.columns || [],rows:received.products});
+        }
+        targets.filter(([sid])=>sid!=='s1_products').forEach(([sid,row])=>{
+          const f=FORMS.find(x=>x.section_id===sid);
+          if(f)renderTableSection({action:'render_table',step:f.step,section_id:sid,title:f.title,editable:f.editable,columns:f.columns || [],rows:[row]});
+        });
+      } catch(error) {
+        addErrorBubble('成本接收未完成，原报价数据保留，请重试：'+error.message);
+        return false;
+      }
+      const bubble = document.getElementById('wfTechResultBubble');
+      if (bubble) bubble.remove();
+      addAiBubble('✅ 已把工艺回传成本保存到原报价的产品基础成本，原销售售价、毛利和加价保留。'
+        + '请核对右侧内容后继续下一步。');
+      return true;
+    }
+
+    /* 页面加载/刷新时找出「带 tech_result 且 needs_confirmation」的本会话任务并渲染卡片。 */
+    async function checkTechResultHandoff() {
+      if (!wfUser() || !currentSessionId) return false;
+      try {
+        const d = await wfApi('/wf/tasks');
+        const receipt=await wfApi('/wf/card/step-data?session_id='+encodeURIComponent(currentSessionId)+'&step_no=1');
+        const received=((receipt || {}).data || {}).finance_cost || {};
+        for (const t of ((d && d.tasks) || [])) {
+          const payload = (t && t.payload) || {};
+          if (payload.needs_confirmation !== true || !payload.tech_result) continue;
+          if ((payload.quote_session_id || t.session_id) !== currentSessionId) continue;
+          if (String(received.received_task_id || '') === String(t.task_id)) continue;
+          return renderTechResultCard(t);
+        }
+      } catch (e) { /* 未登录 / 接口不可用：静默跳过，不影响主流程 */ }
+      return false;
+    }
+
     /* 随「新增工艺」任务带给工艺经理的资料：客户需求正文、随需求上传的文档、
        以及这次匹配为什么不达标。工艺经理在技术工艺的任务专属页直接看到这些，
        不用回头翻报价会话。 */
@@ -3175,6 +3973,7 @@
         error: f.err || '',
       }));
       return {
+        attachment_refs: (chatFiles || []).filter(f => f.ref).map(f => f.ref),
         requirement_text: (WF.lastRequirementText || '').slice(0, 8000),
         // 第 1 步已填好的四个非产品分区（基本信息/目的地/付款/物流）+ 技术参数表
         requirement_form: collectStepData(1) || null,
@@ -3186,7 +3985,13 @@
           best_name: m.best ? m.best.name : '',
           advice: m.advice || '',
         },
-        quote: { session_id: currentSessionId, title: document.title || '' },
+        industry: currentIndustry(),
+        business_case_id: (WF.card || {}).business_case_id || '',
+        project_name: (WF.card || {}).project_name || $('projectName').textContent || '',
+        customer: (WF.card || {}).customer || sessionStorage.getItem('cpq:customer') || '',
+        quote: { session_id: currentSessionId, title: $('projectName').textContent || '',
+                 customer: (WF.card || {}).customer || sessionStorage.getItem('cpq:customer') || '',
+                 industry: currentIndustry(), business_case_id: (WF.card || {}).business_case_id || '' },
       };
     }
 
@@ -3393,6 +4198,160 @@
       return rows;
     }
 
+    /* ============ 步骤完成门禁（Spec `e2e-quote-session-and-completion-closure.md` §4） ============
+       业务判定的唯一事实源在服务端（cpq_agent_server.quote_step_completion_gate，走
+       POST /api/quote/step-gate）。前端这两件事：
+         ① 「确认，进入下一步」前**必须**拿到服务端 ok，否则保留当前步骤并显示修复入口；
+         ② 把最近一次判定缓存下来给「强行填满」读 —— 强行填满只是填表动作，不是绕过完成条件的后门。 */
+    let STEP_GATE_VERDICTS = {};        // step -> 最近一次服务端判定
+    let LAST_QUOTE_FINGERPRINT = '';    // 第 5 步确认时的报价明细指纹（第 6 步据此判「明细没被改过」）
+
+    function quoteDetailRows() {
+      try { return extractSectionRows('s5_detail') || []; } catch (e) { return []; }
+    }
+
+    /* 报价明细指纹：把行内容规范化后排序再哈希（不含时间/随机数），只用来判断
+       「第 5 步确认之后明细有没有被改过」，不做任何金额判断。 */
+    function quoteDetailFingerprint(rows) {
+      const keys = ['成品编码', '成品描述', '数量', '报价', '折扣', '税率', '币种'];
+      const items = (rows || []).map(r => keys.map(k => String((r && r[k]) == null ? '' : r[k]).trim())
+        .join('\u0001')).sort();
+      const text = items.join('\u0002');
+      let hash = 5381;
+      for (let i = 0; i < text.length; i++) hash = (((hash * 33) ^ text.charCodeAt(i)) >>> 0);
+      return 'qd' + hash.toString(16) + '-' + items.length;
+    }
+
+    // 同步读最近一次判定（null = 还没问过服务端；隔离沙箱里没有这个函数时也走这条）。
+    function quoteCompletionGate(step) {
+      const verdict = STEP_GATE_VERDICTS[Number(step) || 0];
+      return verdict ? verdict : null;
+    }
+
+    /* 问服务端「这一步能不能完成」。拿不到判定一律当**拦**（不许静默放行），
+       并把判定缓存下来给「强行填满」读。 */
+    async function canCompleteQuoteStep(step, data) {
+      const n = Number(step) || 0;
+      let payload = null;
+      try {
+        if (n >= 3 && !LAST_PACKAGING_PACKAGE && currentSessionId) {
+          const prior = await wfApi('/wf/card/step-data?session_id=' +
+            encodeURIComponent(currentSessionId) + '&step_no=2');
+          if (prior && prior.data && prior.data.packaging_package) {
+            await renderPackagingQuotePanel(prior.data);
+          }
+        }
+        payload = data || collectStepData(n);
+        if(LAST_PACKAGING_PACKAGE && n>=3 && PACKAGING_PRICING_DIRTY){
+          const verdict={ok:false,code:'pricing_requires_recalculation',message:'成本已变化，请重新计算系统库定价与加价规则。',blocking:[],action:'在第3步重算定价规则，再计算第4步加价规则。'};
+          STEP_GATE_VERDICTS[n]=verdict;return verdict;
+        }
+        if (LAST_PACKAGING_PACKAGE && n >= 3) {
+          payload = Object.assign({}, payload, {
+            packaging_package: LAST_PACKAGING_PACKAGE,
+            packaging_quote: LAST_PACKAGING_QUOTE,
+          });
+        }
+        const d = await cpqAuthFetch(AGENT_URL + '/api/quote/step-gate', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            step_no: n, session_id: currentSessionId, data: payload,
+            business_case_id: (WF && WF.card && WF.card.business_case_id) || '',
+            detail_fingerprint: (n === 6) ? quoteDetailFingerprint(quoteDetailRows()) : '',
+            quote_fingerprint: (n === 6) ? LAST_QUOTE_FINGERPRINT : '',
+          }),
+        }).then(r => r.json());
+        const verdict = Object.assign(
+          { ok: false, code: 'gate_unavailable', message: '无法取得完成门禁判定。', action: '' }, d || {});
+        STEP_GATE_VERDICTS[n] = verdict;
+        return verdict;
+      } catch (e) {
+        const verdict = { ok: false, code: 'gate_unavailable',
+                          message: '无法连接报价助手服务，拿不到完成门禁判定。',
+                          action: '确认报价助手服务已启动后重试。' };
+        STEP_GATE_VERDICTS[n] = verdict;
+        return verdict;
+      }
+    }
+
+    /* 把一份判定渲染成人话（阻断项 + 修复入口）。 */
+    function quoteGateText(verdict) {
+      if (!verdict) return '';
+      const parts = (verdict.blocking || []).map(b => '· ' + (b.message || b.code || ''));
+      const head = verdict.message || '这一步还不能完成。';
+      return head + (parts.length ? '\n' + parts.join('\n') : '')
+        + ((verdict.action || (verdict.blocking || []).map(b => b.action).filter(Boolean)[0])
+           ? '\n\n修复入口：' + (verdict.action || (verdict.blocking || []).map(b => b.action).filter(Boolean)[0]) : '');
+    }
+
+    // 判定里是否存在「填表也修不了」的阻断项（例如根本没有产品行 / 明细在第 5 步确认后被改过）。
+    function quoteGateFillBlockers(verdict) {
+      if (!verdict || verdict.ok) return [];
+      const items = (verdict.blocking || []);
+      if (items.length) return items.filter(b => b.fixable_by_fill === false);
+      return verdict.fixable_by_fill === false ? [verdict] : [];
+    }
+
+    /* 生成 Word / 导入数据库前的硬校验（Spec §4 / §5）：报价明细至少一行，数量、币种、单价有效，
+       且总金额 = 折后价格 × 数量 可确定性复算。返回 {ok, problems, rows}。 */
+    function assertQuoteExportable(purpose) {
+      if (purpose === 'document' && typeof LAST_PACKAGING_PACKAGE !== 'undefined'
+          && LAST_PACKAGING_PACKAGE && LAST_PACKAGING_QUOTE?.demo_only) {
+        const verdict = quoteCompletionGate(6);
+        const ok = Boolean(verdict?.ok && verdict.demo_only);
+        return {ok, problems:ok ? [] : [verdict?.message || '请先核对原会话的演示报价与成本版本。'], rows:1};
+      }
+      const rows = quoteDetailRows();
+      const problems = [];
+      if (typeof LAST_PACKAGING_PACKAGE !== 'undefined' && LAST_PACKAGING_PACKAGE
+          && (!LAST_PACKAGING_QUOTE || LAST_PACKAGING_QUOTE.draft
+          || LAST_PACKAGING_QUOTE.publish_blocked || LAST_PACKAGING_QUOTE.gap_count)) {
+        problems.push('包装成本尚有缺口或尚未定价，不能生成/导入正式报价单。');
+      }
+      if (!rows.length) {
+        problems.push('报价明细为空：至少要有 1 行（第 5 步）。');
+        return { ok: false, problems: problems, rows: 0 };
+      }
+      /* 报价明细那张表的列定义里根本没有「币种」（列定义来自 DA 本体、全行业共用，
+         见 Spec `packaging-quote-step5-currency-must-come-from-a-real-ui-source.md` §2.1）：
+         行里没有币种时按**同一步**「报价基本信息」（`s5_basic`）的币种兜底；
+         两处都没有才拦「第 N 行：币种为空。」。兜底只读第 5 步整步快照，不跨步、不默认成人民币。 */
+      let step5FallbackCurrency = '';
+      try {
+        const step5 = collectStepData(5) || {};
+        const basic = step5['s5_basic'] || {};
+        const form = (basic['数据'] !== undefined) ? basic['数据'] : basic['data'];
+        if (form && typeof form === 'object' && !Array.isArray(form)) {
+          step5FallbackCurrency = String(form['币种'] == null ? '' : form['币种']).trim();
+        }
+        if (!step5FallbackCurrency && Array.isArray(basic['fields'])) {
+          // 服务端快照把「报价基本信息」写成 `kind:'summary'` 的 fields 列表时也认（同一步）。
+          basic['fields'].forEach(it => {
+            if (step5FallbackCurrency || !it) return;
+            if (String(it.label || it.key || '').indexOf('币种') >= 0) {
+              step5FallbackCurrency = String(it.value == null ? '' : it.value).trim();
+            }
+          });
+        }
+      } catch (e) { step5FallbackCurrency = ''; }
+      rows.forEach((row, i) => {
+        const tag = '第 ' + (i + 1) + ' 行';
+        const qty = _numOf(row['数量']);
+        const unit = _numOf(row['报价']);
+        const after = _numOf(row['折后价格']);
+        const total = _numOf(row['总金额']);
+        const cur = String(row['币种'] == null ? '' : row['币种']).trim() || step5FallbackCurrency;
+        if (qty == null || qty <= 0) problems.push(tag + '：数量无效（' + (row['数量'] || '空') + '）。');
+        if (unit == null || unit <= 0) problems.push(tag + '：单价（报价）无效（' + (row['报价'] || '空') + '）。');
+        if (!cur) problems.push(tag + '：币种为空。');
+        if (after == null || total == null) problems.push(tag + '：总金额/折后价格缺失，无法复算。');
+        else if (Math.abs(total - after * (qty == null ? 1 : qty)) > 0.01) {
+          problems.push(tag + '：总金额 ' + total + ' ≠ 折后价格 ' + after + ' × 数量 ' + (qty == null ? 1 : qty) + '。');
+        }
+      });
+      return { ok: !problems.length, problems: problems, rows: rows.length };
+    }
+
     // 工艺确认（第2步）：把第1步的产品信息列表 s1_products / 产品技术参数 s1_techparams
     // 原样搬到第2步 s2_products / s2_techparams 展示（前端本地完成，不依赖智能体）
     /* 各步骤的「沿用第 1 步」映射：第 2 步带产品信息+技术参数；第 3/4 步带产品信息。
@@ -3424,10 +4383,46 @@
           title: f.title, editable: f.editable, columns: f.columns || [], rows,
         });
       });
+      // 非标路径：第 2 步多一块**只读**汇总 s2_custom_spec（Spec §2.2）。
+      // 内容全部从第 1 步已有信息 + 非标判定原因自动生成；不加人工填写、不加额外步骤。
+      if (step === 2 && WF.nonstandard && WF.nonstandard.triggered) renderCustomSpecSection();
       // 若该步当前正显示，确保切换后可见
       if (shownStep === step) sections.forEach(sec => { if (sec.step === step) sec.el.style.display = ''; });
     }
     function syncStep2FromStep1() { carryProducts(2); }   // 兼容旧调用名
+
+    /* 非标路径的只读「定制技术要求」汇总（s2_custom_spec，Spec §2.2）：
+       数据只从第 1 步已有信息（测算基本信息 / 需求文本 / 随附文件）与非标判定原因取，
+       页面上只读、不渲染输入框、不做必填校验、不新增确认动作。 */
+    function renderCustomSpecSection() {
+      const f = FORMS.find(x => x.section_id === 's2_custom_spec');
+      if (!f || !Array.isArray(f.fields)) return;
+      const req = STEP1_MATCH.requirement || {};
+      const ns = WF.nonstandard || {};
+      const basic = extractSectionRows('s1_basic')[0] || {};
+      const reason = (ns.reasons || []).map(r =>
+        (r.label || r.key) + ' ' + (r.actual != null ? r.actual : '') + ' 分（下限 ' +
+        (r.threshold != null ? r.threshold : '') + ' 分）：' + (r.reason || '')).join('；');
+      const dim = [req.inner_length, req.inner_width, req.inner_height]
+        .filter(v => v != null && String(v).trim() !== '').join('*');
+      const values = {
+        '尺寸(mm)': dim || req.max_dimension || basic['规格'] || '',
+        '纸张与膜系': req.face_paper_gsm ? ('面纸 ' + req.face_paper_gsm + ' g/m²') : '',
+        '板材与厚度': basic['质量专控要求'] || '',
+        '数量': req.quote_quantity || basic['数量'] || '',
+        '交期': basic['出厂时间'] || '',
+        '随附图纸': (typeof chatFiles !== 'undefined' ? chatFiles : [])
+          .map(x => x && x.name).filter(Boolean).join('、'),
+        '判定原因': reason,
+      };
+      renderFormSection({
+        action: 'render_form', step: 2, section_id: 's2_custom_spec',
+        title: f.title, editable: false,
+        fields: f.fields.map(c => ({
+          key: c.key, label: c.label, type: 'text', value: values[c.key] || '',
+        })),
+      });
+    }
 
     /* 进入/显示第 2 步时自愈：只要第 2 步两张表还是空的、而第 1 步有数据，就自动沿用过来。
        覆盖所有进入路径——接手人打开卡片被纠正到第 2 步、点进度条回看、刷新页面、
@@ -3437,22 +4432,281 @@
        交接过来的卡片，接手人本地没有前面步骤的数据——第 1 步的产品信息/技术参数是
        「选用产品」时前端直接填的，不在智能体事件流里，replaySession 重放不出来，
        只能从 card_step.data_snapshot 读回。 */
+    /* 包装报价分区（Spec packaging-quote-draft-and-card-visibility §3.2）：
+       快照里带 packaging_package 时调面板脚本定价 → 渲染第 3–5 步四段分区。
+       基址与页面其它 Agent 调用一致（AGENT_URL）；同一份包只定价一次。 */
+    let PACKAGING_PANEL_KEY = '';
+    /* 最近一次定价出来的报价（第 5 步确认时随快照带回卡片，据此落一版报价版本；
+       Spec packaging-quote-version-persistence.md §2.1）。 */
+    let LAST_PACKAGING_QUOTE = null;
+    let LAST_PACKAGING_PACKAGE = null;
+    let PACKAGING_RESTORED_RATE = null;
+    let PACKAGING_COST_FINGERPRINT = '';
+    let PACKAGING_PRICING_DIRTY = false;
+    let PACKAGING_PRICING_REQUEST = 0;
+    let PACKAGING_COMMERCIAL_QUOTE = null;
+
+    function restorePackagingPricing(snap) {
+      const q = snap && snap.packaging_quote;
+      if (!q || q.pricing_mode !== 'gross_margin') return;
+      const rate = Number(q.gross_margin_rate);
+      if (q.gross_margin_rate !== null && q.gross_margin_rate !== undefined
+          && Number.isFinite(rate) && rate >= 0 && rate < 1) PACKAGING_RESTORED_RATE = rate;
+    }
+
+    function packagingQuoteDetailValues(quote) {
+      const q = quote || {};
+      const money = value => Number.isFinite(Number(value)) ? Number(value).toFixed(2) : '';
+      const unit = q.net_unit_price ?? q.untaxed_unit_price;
+      return {
+        '数量': q.quote_quantity,
+        '报价': q.subtotal_unit ?? q.untaxed_unit_price,
+        '折扣': 1 - (q.discount_rate ?? 0),
+        // 单价保留引擎精度，总额只从同一版本的结果取，不能用两位单价反算。
+        '折后价格': unit == null ? '' : String(unit),
+        '总金额': money(q.untaxed_total),
+        '税率': q.tax_rate,
+        '税金': money(Number(q.taxed_total) - Number(q.untaxed_total)),
+      };
+    }
+
+    function applyPackagingQuoteRows(quote) {
+      if (!quote || !LAST_PACKAGING_PACKAGE) return;
+      const row = {...window.PackagingQuoteWorkspace.project(LAST_PACKAGING_PACKAGE,quote).s2_products[0],
+        ...packagingQuoteDetailValues(quote)};
+      for (const id of ['s1_products', 's2_products', 's3_products', 's4_products', 's5_detail']) {
+        const f = FORMS.find(x => x.section_id === id);
+        const old=extractSectionRows(id);
+        const index=old.length===1?0:old.findIndex(x=>x['成品编码']===row['成品编码']);
+        if(old.length>1 && index<0)continue;
+        const rows=old.length?old.map((r,i)=>i===index?{...r,...row,'成品编码':r['成品编码']||row['成品编码']}:r):[row];
+        if (f) renderTableSection({action: 'render_table', section_id: id, step: f.step,
+          title: f.title, columns: f.columns || [], editable: f.editable, rows});
+      }
+    }
+
+    /* 包装定价块的可见步骤（Spec `packaging-quote-card-sales-view-parity.md` C3）：毛利率输入与
+       s3/s4/s5 定价分区只属于第 3–5 步；其余步骤与三行业一致保持隐藏，不再常驻结果区末尾。 */
+    function packagingQuotePanelStepVisible(step) {
+      return false; // 旧入口兼容；不再创建独立行业卡片。
+    }
+
+    /* 零件/几何段判定（Spec `packaging-quote-card-sales-view-parity.md` C2）：包装卡片里的
+       `packaging_parts` 段是技术证据（几何分量 / 业务部件），销售卡片不展示；非包装行业不受影响
+       （那些行业没有这一段，规则也不替它们做决定）。 */
+    function cardSnapshotSectionSkipped(sectionId, industry) {
+      if (String(industry || '') !== 'packaging') return false;
+      return ['packaging_parts','s2_packaging','s2_packaging_cost','s2_report'].includes(String(sectionId||''));
+    }
+
+    function packagingAddonDefinitions() {
+      return [['freight','运输配送'],['financing','资金占用'],['insurance','保险'],
+        ['commission','销售佣金'],['business_service','商务服务'],['rush','加急交付'],
+        ['special_testing','专项检测认证'],['tech_premium','技术溢价'],
+        ['market_adjustment','市场调节'],['other_addon','其他加价']];
+    }
+
+    function packagingAddonValues(snap) {
+      const saved=Object.fromEntries(((snap?.packaging_quote||{}).addons||[]).map(row=>[row.code,row.amount]));
+      const values={...saved};
+      document.querySelectorAll('[data-packaging-addon]').forEach(input=>{
+        const raw=String(input.value||'').trim();
+        if (raw !== '') values[input.dataset.packagingAddon]=Number(raw);
+      });
+      return values;
+    }
+
+    async function renderPackagingQuotePanel(snap) {
+      const pkg = snap && snap.packaging_package;
+      if (!pkg || !window.PackagingQuoteWorkspace) return null;
+      const previous=LAST_PACKAGING_QUOTE || PACKAGING_COMMERCIAL_QUOTE;
+      const changed=PACKAGING_COST_FINGERPRINT && snap.packaging_cost_fingerprint && PACKAGING_COST_FINGERPRINT!==snap.packaging_cost_fingerprint;
+      LAST_PACKAGING_PACKAGE = pkg;
+      if(snap.packaging_cost_fingerprint)PACKAGING_COST_FINGERPRINT=snap.packaging_cost_fingerprint;
+      restorePackagingPricing(snap);
+      const candidate=snap.packaging_quote || (!changed?LAST_PACKAGING_QUOTE:null);
+      const valid=window.PackagingQuoteWorkspace.quoteMatches(pkg,candidate) &&
+        (!candidate.source_cost_fingerprint || candidate.source_cost_fingerprint===PACKAGING_COST_FINGERPRINT);
+      LAST_PACKAGING_QUOTE=valid?candidate:null;
+      PACKAGING_COMMERCIAL_QUOTE=LAST_PACKAGING_QUOTE || snap.packaging_quote || previous;
+      if(changed && !valid){PACKAGING_PRICING_DIRTY=true;PACKAGING_PRICING_REQUEST++;}
+      const view=window.PackagingQuoteWorkspace.project(pkg,LAST_PACKAGING_QUOTE,PACKAGING_COMMERCIAL_QUOTE);
+      for(const id of ['s1_products','s2_products','s2_techparams','s3_products','s4_products','s3_markup','s4_markup']){
+        const f=FORMS.find(x=>x.section_id===id);if(!f)continue;
+        let rows=id.endsWith('_products')?view.s2_products:view[id];
+        if(id.endsWith('_products')){
+          const report=(snap.s2_report?.数据 || [])[0];
+          if(report)rows=rows.map(r=>({...r,'工艺报告编号':report['报告编号']??'','工艺报告版本':report['版本']??''}));
+          const old=extractSectionRows(id);if(old.length===1)rows=[{...old[0],...rows[0],'成品编码':old[0]['成品编码']||rows[0]['成品编码']}];
+          else if(old.length>1)continue;
+        }
+        if(['s3_markup','s4_markup'].includes(id) && PACKAGING_PRICING_DIRTY && sections.has(id))continue;
+        renderTableSection({section_id:id,step:f.step,title:f.title,columns:f.columns,editable:f.editable,rows,
+          techparams_columns:f.techparams_columns,techparams_switched:f.techparams_switched,
+          footer:id==='s3_markup' && !LAST_PACKAGING_QUOTE?'读取系统库定价规则计算；成本变化后需重新计算规则。':undefined});
+      }
+      if(LAST_PACKAGING_QUOTE && !PACKAGING_PRICING_DIRTY)applyPackagingQuoteRows(LAST_PACKAGING_QUOTE);
+      return LAST_PACKAGING_QUOTE;
+    }
+
+    async function repricePackagingWorkspace(step) {
+      if(busy || !LAST_PACKAGING_PACKAGE)return false;
+      if(step===3 || step===4)return runMarkupStep(step);
+      if(!LAST_PACKAGING_QUOTE?.rule_pricing){addErrorBubble('请先读取系统库定价与加价规则。');return false;}
+      const session=currentSessionId, fingerprint=PACKAGING_COST_FINGERPRINT, request=++PACKAGING_PRICING_REQUEST;
+      const say=typeof beginUserTurn==='function'?beginUserTurn:addUserBubble;
+      say('保存并重算第 '+step+' 步报价。');
+      setBusy(true);
+      try{
+        const q=LAST_PACKAGING_QUOTE,row=extractSectionRows('s5_detail')[0]||{};
+        const inputs={quote_quantity:Number(row['数量']??q.quote_quantity),tax_rate:Number(row['税率']??q.tax_rate),
+          discount:{code:'discount',rate:1-Number(row['折扣']??(1-q.discount_rate))}};
+        if(step===5)inputs.basic_fields=(collectStepData(5).s5_basic||{}).数据 || {};
+        const result=await wfApi('/wf/card/pricing-save',{method:'POST',body:{session_id:session,step_no:step,cost_fingerprint:fingerprint,inputs}});
+        if(currentSessionId!==session || PACKAGING_COST_FINGERPRINT!==fingerprint || request!==PACKAGING_PRICING_REQUEST)return false;
+        if(!result.ok)throw Error(result.error||'定价保存失败');
+        PACKAGING_PRICING_DIRTY=false;
+        await renderPackagingQuotePanel(result.data);
+        s5BindLiveCalc();
+        addAiBubble('已保存报价计算结果；未推进步骤。'+(LAST_PACKAGING_QUOTE?.draft?'当前成本有缺口，仅供内部试算。':''));
+        return true;
+      }catch(error){addErrorBubble(error.message||String(error));return false;}
+      finally{if(currentSessionId===session)setBusy(false);}
+    }
+
+    /* 历史报价版本（Spec packaging-quote-version-persistence.md §2.3/§3.4）：
+       第 5 步读接口在返回体里给 packaging_quote_versions（新的在前）与 latest_quote_version，
+       这里只渲染，不算数、不写库。草稿版本必须带「草稿·不得对外」字样。 */
+    function quoteVersionIsDraft(row) {
+      try {
+        const raw = row && row.inputs_json;
+        const quote = (typeof raw === 'string') ? JSON.parse(raw) : (raw || {});
+        return !!(quote && (quote.draft || quote.demo_only || quote.publish_blocked));
+      } catch (e) { return false; }
+    }
+
+    function money(v) {
+      const n = Number(v);
+      if (!isFinite(n)) return '';
+      return n.toFixed(4);
+    }
+
+    function renderQuoteVersions(versions, latest) {
+      const list = Array.isArray(versions) ? versions.slice() : [];
+      let host = document.getElementById('packagingQuoteVersions');
+      if (!list.length) { if (host) host.remove(); return false; }
+      if (!host) {
+        host = document.createElement('div');
+        host.id = 'packagingQuoteVersions';
+        host.className = 'drawer-body';
+        $('historyDrawer').insertBefore(host,$('historyList'));
+      }
+      const rows = list.map(v => {
+        const draft = quoteVersionIsDraft(v);
+        return '<tr data-quote-version="' + escapeHtml(String(v.version_no == null ? '' : v.version_no)) + '">' +
+          '<td>V' + escapeHtml(String(v.version_no == null ? '' : v.version_no)) + '</td>' +
+          '<td>' + escapeHtml(String(v.created_at || '')) + '</td>' +
+          '<td>' + escapeHtml(money(v.cost_total)) + '</td>' +
+          '<td>' + escapeHtml(money(v.untaxed_unit_price)) + '</td>' +
+          '<td>' + (draft
+            ? '<span class="readonly-chip" data-quote-draft="1">草稿·不得对外</span>'
+            : '<span data-quote-draft="0">正式</span>') + '</td>' +
+        '</tr>';
+      }).join('');
+      const latestNo = latest && latest.version_no ? latest.version_no : '';
+      host.innerHTML =
+        '<div class="drawer-title">当前报价版本</div><div>' +
+          '<div class="pkg-quote-empty" data-quote-version-latest="' +
+            escapeHtml(String(latestNo)) + '">共 ' + list.length + ' 版' +
+            (latestNo ? '，最新为 V' + escapeHtml(String(latestNo)) : '') +
+            '；历史版本只读，不改变当前报价。</div>' +
+          '<table class="list-table"><thead><tr>' +
+            '<th>版本</th><th>时间</th><th>成本合计</th><th>未税单价</th><th>状态</th>' +
+          '</tr></thead><tbody>' + rows + '</tbody></table>' +
+        '</div>';
+      return true;
+    }
+
+    function summarySectionRows(payload) {
+      if (!payload || payload.kind !== 'summary') return { columns: [], rows: [] };
+      const rows = (Array.isArray(payload.rows) ? payload.rows : [])
+        .filter(row => row && typeof row === 'object' && !Array.isArray(row));
+      if (rows.length) {
+        const columns = Array.isArray(payload.columns) && payload.columns.length
+          ? payload.columns : [...new Set(rows.flatMap(row => Object.keys(row)))];
+        return { columns, rows };
+      }
+      const fields = (Array.isArray(payload.fields) ? payload.fields : [])
+        .filter(field => field && (field.label || field.key));
+      return { columns: ['字段', '值'], rows: fields.map(field => ({
+        '字段': field.label || field.key, '值': field.value ?? '',
+      })) };
+    }
+
     async function wfRestoreStepData(step) {
       if (!wfUser() || !currentSessionId || !FORMS.length) return false;
+      const restoreSession=currentSessionId,restoreRevision=PACKAGING_PRICING_REQUEST;
       let snap = null;
+      let versions = null;
+      let latest = null;
       try {
         const d = await wfApi('/wf/card/step-data?session_id=' +
           encodeURIComponent(currentSessionId) + '&step_no=' + step);
         snap = d && d.data;
+        versions = d && d.packaging_quote_versions;
+        latest = d && d.latest_quote_version;
       } catch (e) { return false; }
+      if(currentSessionId!==restoreSession || PACKAGING_PRICING_REQUEST!==restoreRevision)return false;
+      // 第 5 步：先把历史版本列表渲染出来（只读接口，失败不影响快照恢复）
+      if (step === 5) { try { renderQuoteVersions(versions, latest); } catch (e) {} }
       if (!snap || typeof snap !== 'object') return false;
       let restored = false;
       Object.keys(snap).forEach(sid => {
         const f = FORMS.find(x => x.section_id === sid);
-        if (!f) return;
         const payload = snap[sid] || {};
+        // 零件 / 几何段不进销售卡片（Spec `packaging-quote-card-sales-view-parity.md` C2）：技术整包与
+        // 零件表只在技术工艺侧与工作区引擎展示；这里安静跳过，不报错、不影响其它段。
+        if (cardSnapshotSectionSkipped(sid, currentIndustry())) return;
+        // 未知节：快照里只要是 kind === 'table' 的只读表就必须渲染出来 —— 以前这里直接 return，
+        // 把未知的只读表无声丢掉（Spec `packaging-quote-card-sales-view-parity.md` C6）。
+        if (!f) {
+          const unknownRows = payload['数据'] !== undefined ? payload['数据'] : payload.data;
+          const unknownSummary = summarySectionRows(payload);
+          if (String(payload.kind || '') === 'table'
+              && Array.isArray(unknownRows) && unknownRows.length) {
+            renderTableSection({
+              action: 'render_table', step: step, section_id: sid,
+              title: payload.title || sid, editable: false,
+              columns: (Array.isArray(payload.columns) && payload.columns.length)
+                ? payload.columns : [],
+              rows: unknownRows,
+            });
+            restored = true;
+          } else if (unknownSummary.rows.length) {
+            renderTableSection({
+              action: 'render_table', step: step, section_id: sid,
+              title: payload.title || sid, editable: false,
+              columns: unknownSummary.columns, rows: unknownSummary.rows,
+            });
+            restored = true;
+          }
+          return;
+        }
         const data = payload['数据'] !== undefined ? payload['数据'] : payload.data;
-        if (data === undefined || data === null) return;
+        if (data === undefined || data === null) {
+          // `kind:'summary'` 的分区快照没有 `数据`/`data`（第 5 步的「报价明细」「报价基本信息」
+          // 就是这种形状）。以前这一行直接 return，把整段静默丢掉（Spec §2.5），现在只读上屏。
+          const summary = summarySectionRows(payload);
+          if (summary.rows.length) {
+            renderTableSection({
+              action: 'render_table', step: f.step, section_id: sid,
+              title: payload.title || f.title, editable: false,
+              columns: summary.columns, rows: summary.rows,
+            });
+            restored = true;
+          }
+          return;
+        }
         if (Array.isArray(data)) {
           if (!data.length) return;
           renderTableSection({
@@ -3473,6 +4727,8 @@
           restored = true;
         }
       });
+      // 包装卡片：快照里带整包 → 交给面板脚本定价并渲染分区（Spec §3.2）。
+      try { await renderPackagingQuotePanel(snap); } catch (e) {}
       return restored;
     }
 
@@ -3618,7 +4874,7 @@
       const m = String(v == null ? '' : v).replace(/[,，\s]/g, '').match(/-?\d+(\.\d+)?/);
       return m ? parseFloat(m[0]) : null;
     }
-    function _fmtNum(n) { return String(Math.round(n * 100) / 100); }
+    function _fmtNum(n) { return new Intl.NumberFormat('en-US',{useGrouping:false,minimumFractionDigits:2,maximumFractionDigits:2}).format(Number(n)); }
     /* ============ 第 3/4 步：加价计算（各一次流式大模型调用，不进智能体循环） ============
        第 3 步 定价-利润加成：取 md_clm_material_price_rule 里「定价」分类规则，
                 依据 产品信息 + 产品技术参数 算「利润加成」；
@@ -3636,15 +4892,52 @@
       const base = _numOf(row['基础成本']) != null ? _numOf(row['基础成本']) : _numOf(row['价格']);
       if (base == null) return row;
       row['基础成本'] = _fmtNum(base);
-      const profit = _numOf(row['利润加成']) || 0;
-      const other = _numOf(row['其他加价']) || 0;
-      row['价格'] = _fmtNum(base + profit + other);
+      const profit = Number(_fmtNum(_numOf(row['利润加成']) || 0));
+      const other = Number(_fmtNum(_numOf(row['其他加价']) || 0));
+      row['利润加成']=_fmtNum(profit);row['其他加价']=_fmtNum(other);
+      row['价格'] = _fmtNum(Number(row['基础成本']) + profit + other);
       return row;
+    }
+
+    /* 第 3/4 步拿不到产品行时的可执行提示。
+       原来只有一种归因（「前面步骤还没有产品信息。」），对非标定制是错的：产品行为空
+       可能是①前面还没有选定产品，也可能是②产品库里没有适配标品、需要转技术工艺新增产品。
+       两种都说清，并给出同一个出口 ── 转技术工艺（与按钮区那个按钮同一条任务）。 */
+    function markupGateAdvice(step, column) {
+      return {
+        text: '第 ' + step + ' 步无法计算「' + column + '」：本单还没有可用的产品行。' +
+              '①前面还没有选定产品 —— 可以先在产品推荐清单里点「选用」，再回到本步重算；' +
+              '②产品库里没有适配的标品 —— 本步**可以继续**（POC 阶段接受本步先算不出），' +
+              '转技术工艺新增产品后再回来重算。',
+        actionLabel: '转技术工艺',
+        action: "wfOpenSend(false, 'tech_new_product')",
+      };
+    }
+
+    /* 提示气泡里的可点出口：一条 AI 气泡 + 一个主色按钮。
+       只打开转交弹窗（预选「新增工艺」），不弹 alert/confirm、不自动发送。 */
+    function addGateActionBubble(label, action) {
+      const div = document.createElement('div');
+      div.className = 'message message-ai';
+      div.setAttribute('data-agent-card', '');
+      div.setAttribute('data-status', 'completed');
+      div.innerHTML = '<div class="message-label" data-agent-role="header">'
+        + '<span data-agent-role="identity">报价单智能体</span></div>'
+        + '<div class="message-text" data-agent-role="body">'
+        + '<button style="padding:7px 16px;border:none;border-radius:8px;'
+        + 'background:var(--color-primary);color:#fff;font-size:13px;font-weight:600;cursor:pointer">'
+        + '<i class="ti ti-tools"></i> ' + escapeHtml(label) + '</button>'
+        + '</div>';
+      chatEl.appendChild(div);
+      const btn = div.querySelector('button');
+      if (btn) btn.onclick = () => eval(action);
+      scrollChat();
     }
 
     async function runMarkupStep(step) {
       const cfg = MARKUP_CFG[step];
       if (!cfg || !FORMS.length) return false;
+      const markupSession=currentSessionId;
       await ensureStep1Context();   // 上下文兜底：确保第 1 步各表都在手，别把信息丢了
       const sec = 's' + step;
       const prodF = FORMS.find(x => x.section_id === sec + '_products');
@@ -3653,7 +4946,9 @@
       if (!products.length) products = extractSectionRows('s3_products');
       if (!products.length) products = extractSectionRows('s1_products');
       if (!products.length) {
-        addErrorBubble('第 ' + step + ' 步无法计算' + cfg.column + '：前面步骤还没有产品信息。');
+        const advice = markupGateAdvice(step, cfg.column);
+        addErrorBubble(advice.text);
+        addGateActionBubble(advice.actionLabel, advice.action);
         return false;
       }
       const d1 = collectStepData(1) || {};
@@ -3674,6 +4969,7 @@
       };
 
       setBusy(true);
+      if(typeof beginUserTurn==='function')beginUserTurn('读取系统库'+cfg.cls+'规则，计算'+cfg.column+'。');
       const act = addToolActivity(
         '第 ' + step + ' 步「' + cfg.label + '」：查询规则库（远程 Postgres）→ 按规则计算' + cfg.column,
         "SELECT rule_name, rule_desc, rule_expression FROM md_clm_material_price_rule" +
@@ -3713,6 +5009,7 @@
       } catch (e) {
         d = { ok: false, error: '无法连接报价助手服务：' + e.message };
       }
+      if(currentSessionId!==markupSession)return false;
       hideTyping();
       finishStreamBubble();
       setBusy(false);
@@ -3721,6 +5018,12 @@
       if (!d || !d.ok) {
         addErrorBubble('第 ' + step + ' 步' + cfg.column + '计算失败：' + ((d && d.error) || '未知错误'));
         return false;
+      }
+      if(currentIndustry()==='packaging' && d.data){
+        PACKAGING_PRICING_DIRTY=false;
+        await renderPackagingQuotePanel(d.data);
+        addAiBubble('系统库'+cfg.cls+'规则计算完成，已保存规则明细和报价金额；刷新可恢复。');
+        return true;
       }
 
       // 规则表
@@ -3803,13 +5106,18 @@
 
     // 单行重算：折后价格 = 报价 × 折扣 → 总金额 = 数量 × 折后价格 → 税金 = 总金额 × 税率
     function s5RecalcRow(tr) {
+      if (currentIndustry() === 'packaging' && LAST_PACKAGING_QUOTE) {
+        const values = packagingQuoteDetailValues(LAST_PACKAGING_QUOTE);
+        S5_DERIVED.forEach(key => _s5Set(tr, key, values[key]));
+        return;
+      }
       const quote = _numOf(_s5Get(tr, '报价'));
       if (quote == null) { S5_DERIVED.forEach(k => _s5Set(tr, k, '')); return; }
       const disc = _numOf(_s5Get(tr, '折扣'));
       const qty = _numOf(_s5Get(tr, '数量'));
       const rate = _numOf(_s5Get(tr, '税率'));
-      const after = quote * (disc == null ? 1 : disc);
-      const total = after * (qty == null ? 1 : qty);
+      const after = Number(_fmtNum(quote * (disc == null ? 1 : disc)));
+      const total = Number(_fmtNum(after * (qty == null ? 1 : qty)));
       _s5Set(tr, '折后价格', _fmtNum(after));
       _s5Set(tr, '总金额', _fmtNum(total));
       _s5Set(tr, '税金', rate == null ? '' : _fmtNum(total * rate));
@@ -3825,6 +5133,16 @@
       const bindRow = tr => {
         if (tr.dataset.s5bound) return;
         tr.dataset.s5bound = '1';
+        if (currentIndustry() === 'packaging' && LAST_PACKAGING_QUOTE) {
+          // 报价由引擎生成；数量/折扣/税率仍在原明细表修改，再显式保存重算。
+          ['报价'].forEach(key => {
+            const cell = _s5Cell(tr, key);
+            if (cell && cell.tagName === 'INPUT') {
+              cell.readOnly = true;
+              cell.title = '由定价规则与其他加价计算，请修改对应字段后保存并重算';
+            }
+          });
+        }
         S5_DERIVED.forEach(k => {
           const el = _s5Cell(tr, k);
           if (el && el.tagName === 'INPUT') {
@@ -3891,7 +5209,7 @@
         const auto = {
           '报价单号': old5['报价单号'] || s5QuoteNo(),           // QUO+年月+3位流水
           '报价有效天数': '14',                                  // 默认 14 天
-          '币种': '人民币',                                      // 默认人民币
+          '币种': LAST_PACKAGING_QUOTE?.currency || src1['币种'] || '人民币',
           '报价联系人': (u.display_name || u.username || ''),    // 登录人姓名
           '申请日期': s5Today(),                                 // 默认当天
         };
@@ -3906,6 +5224,11 @@
             return { key: x.key, label: x.label, type: 'text', value: (v != null ? String(v) : '') };
           }),
         });
+      }
+      if(currentIndustry()==='packaging' && LAST_PACKAGING_QUOTE){
+        applyPackagingQuoteRows(LAST_PACKAGING_QUOTE);s5BindLiveCalc();
+        addAiBubble('报价方案已带入系统库定价与加价规则的已保存结果；金额与成本回传保持一致。');
+        return true;
       }
       // ② 报价明细：逐产品一行，同名列直接抄 + 默认值 + 公式计算
       let rows = [];
@@ -3946,8 +5269,8 @@
           const q = _numOf(row['报价']);
           if (q != null) {
             const dc = _numOf(row['折扣']), qt = _numOf(row['数量']), rt = _numOf(row['税率']);
-            const after = q * (dc == null ? 1 : dc);
-            const total = after * (qt == null ? 1 : qt);
+            const after = Number(_fmtNum(q * (dc == null ? 1 : dc)));
+            const total = Number(_fmtNum(after * (qt == null ? 1 : qt)));
             row['折后价格'] = _fmtNum(after);
             row['总金额'] = _fmtNum(total);
             if (rt != null) row['税金'] = _fmtNum(total * rt);
@@ -3993,11 +5316,15 @@
     async function startNewQuote() {
       if (busy) return;
       try {
-        ['cpq:requirement', 'cpq:files', 'cpq:fileContents', 'cpq:projectName', 'cpq:projectCode', 'cpq:customer']
+        // 行业记忆键**故意**不在清理清单里：与技术工艺路径「记住上次选的行业」一致，
+        // 同一个人通常连着建同一行业的单子，每次都退回默认行业等于每次都要重选。
+        ['cpq:requirement', 'cpq:files', 'cpq:fileContents', 'cpq:projectName', 'cpq:projectCode', 'cpq:customer', 'cpq:openSession']
           .forEach(k => sessionStorage.removeItem(k));
       } catch {}
-      // 会话隔离后无需预先重置后端：刷新页面时 init 会 /api/new 拿到全新会话
-      location.reload();
+      // 只有主动新建解除绑定；普通刷新仍沿用URL里的会话。
+      const next = new URL(location.href);
+      next.searchParams.delete('session_id');
+      location.href = next.href;
     }
     // 兼容旧入口（导航「新对话」）
     function restartSession() { startNewQuote(); }
@@ -4024,6 +5351,12 @@
       { agent: 'rule', label: '规则', base: peerBase('cpq:ruleAgentUrl', 'rule', 47296), page: '规则助手-规则配置.html', key: 'rule:openSession' },
     ];
     async function loadHistoryList() {
+      if(currentIndustry()==='packaging' && currentSessionId && wfUser()){
+        const session=currentSessionId;
+        wfApi('/wf/card/step-data?session_id='+encodeURIComponent(session)+'&step_no=5')
+          .then(data=>{if(currentSessionId===session)renderQuoteVersions(data.packaging_quote_versions,data.latest_quote_version);})
+          .catch(()=>{});
+      }
       const box = $('historyList');
       box.innerHTML = '<div class="hist-empty">加载中…</div>';
       const sessions = [];
@@ -4073,8 +5406,16 @@
         box.appendChild(item);
       });
     }
+    function pinQuoteSession(id) {
+      const next = new URL(location.href);
+      next.searchParams.set('session_id', id);
+      history.replaceState(history.state, '', next.href);
+    }
     async function openSession(id) {
-      if (busy) { alert('请等当前回合结束再切换历史。'); return; }
+      if (busy) { alert('请等当前回合结束再切换历史。'); return false; }
+      QUOTE_REPLAYING = true;
+      let opened = false;
+      try {
       let data;
       try {
         data = await cpqAuthFetch(AGENT_URL + '/api/session/open', {
@@ -4082,16 +5423,36 @@
           body: JSON.stringify({ id }),
         }).then(r => r.ok ? r.json() : null);
       } catch (e) { data = null; }
-      if (!data || !data.id) { alert('无法打开该历史记录。'); return; }
+      if (!data || !data.id) { alert('无法打开该历史记录；不会新建或覆盖原会话，请重试。'); return false; }
       currentSessionId = data.id;
+      QUOTE_RESUME_KEY = '';
+      WF_AUTO.failedFor = '';
+      opened = true;
+      pinQuoteSession(data.id);
       closeOverlays();
       // 换了一张卡片：上下文/第 2 步快照都要重新拉一次（历史重放出来的可能是旧产品）
       STEP1_CTX_READY = false;
       STEP2_SYNCED = false;
+      LAST_PACKAGING_PACKAGE = null;
+      LAST_PACKAGING_QUOTE = null;
+      PACKAGING_PANEL_KEY = '';
+      PACKAGING_RESTORED_RATE = null;
+      PACKAGING_COST_FINGERPRINT = '';
+      PACKAGING_COMMERCIAL_QUOTE = null;
+      PACKAGING_PRICING_DIRTY = false;
+      PACKAGING_PRICING_REQUEST++;
+      renderQuoteVersions([],null);
       replaySession(data);
       // 以卡片为准纠正步骤（交接过来的卡片，会话 JSON 里的 step 可能还停在上一步），
       // 再按该步骤重算我的操作权限、决定是否询问「开始本步骤」
-      wfRefresh(true);
+      await wfRefresh(true);
+      await restoreQuoteFiles(false);
+      await checkTechResultHandoff();
+      return true;
+      } finally {
+        QUOTE_REPLAYING = false;
+        if (opened && !BOOT_PENDING) wfMaybePromptStart();
+      }
     }
     async function deleteSession(src, id, title) {
       if (!confirm('删除历史记录「' + (title || id) + '」？此操作不可恢复。')) return;
@@ -4302,6 +5663,11 @@
       await waitForAuth();   // 先拿到登录态，后面才能正确匹配角色、决定是否等用户点「开始」
 
       let requirement = '', files = [], fileContents = [];
+      // 会话身份：URL 上的 session_id 优先（刷新、复制链接、从首页卡片/历史点进来都带它），
+      // 其次才是「上次打开的那个会话」——只靠本机临时状态定位不到项目
+      //（Spec `e2e-quote-session-and-completion-closure.md` §2.1）。
+      let urlSessionId = '';
+      try { urlSessionId = (new URLSearchParams(location.search).get('session_id') || '').trim(); } catch (e) {}
       let projectName = '', projectCode = '', customer = '';
       try {
         requirement = sessionStorage.getItem('cpq:requirement') || '';
@@ -4315,30 +5681,69 @@
       if ($('projectName')) $('projectName').textContent = projectName || '未命名报价项目';
       initModelInfoFallback();
 
-      // 探测服务 & 重置会话
+      // 探测服务；已绑定会话先恢复，绝不先创建一个新会话。
       try {
         const meta = await cpqAuthFetch(AGENT_URL + '/api/meta').then(r => r.json());
         setConn(true);
         FORMS = meta.forms || []; // 写死的表结构（用于预渲染骨架）
+        INDUSTRIES = meta.industries || [];              // 行业清单由服务端下发
+        // 行业不是「服务端默认」一条路：首页建单带过来的 URL / 记忆键优先，卡片最高
+        //（卡片在 openSession / wfRefresh 里读回，见 applyCardIndustry）。
+        CURRENT_INDUSTRY = resolveInitialIndustry(
+          '', urlIndustry(), storedIndustry(), meta.default_industry || '',
+          INDUSTRIES.map(function (item) { return item.key; }));
+        try { sessionStorage.setItem('cpq:industry', CURRENT_INDUSTRY); } catch (e) {}
+        renderIndustrySelect();
+        // /api/meta 这一份是按**默认行业**下发的：当前行业（URL / 记忆键 / 卡片）可能不是它，
+        // 必须再按当前行业重取一次固定表单目录，否则包装工作台会停在默认行业的电池列上。
+        await refreshFixedFormsForIndustry(CURRENT_INDUSTRY);
         manualMode = !!(meta.settings && meta.settings.model === 'none');
         if (meta.model) $('modelInfo').textContent = ' · ' + (manualMode ? '无模型（人工填写）' : meta.model);
-        const nw = await cpqAuthFetch(AGENT_URL + '/api/new', { method: 'POST' }).then(r => r.json()).catch(() => ({}));
-        currentSessionId = nw.id || meta.session_id || null;
-        try { // 记入「我的报价」（未登录时首页「我的」标签仍按本机会话过滤）
-          const mine = JSON.parse(localStorage.getItem('cpq:mySessions') || '[]');
-          if (nw.id && mine.indexOf(nw.id) < 0) { mine.push(nw.id); localStorage.setItem('cpq:mySessions', JSON.stringify(mine.slice(-200))); }
+        // 从首页「历史记录」/卡片点进来的：直接载入该会话，跳过新对话。
+        // URL 上的 session_id 是权威身份（刷新也还在），sessionStorage 只作老路径兜底。
+        let openId = urlSessionId;
+        try {
+          const lastOpen = sessionStorage.getItem('cpq:openSession') || '';
+          if (!openId) openId = lastOpen;
         } catch (e) {}
-        // 从首页「历史记录」点进来的：直接载入该会话，跳过新对话
-        let openId = '';
-        try { openId = sessionStorage.getItem('cpq:openSession') || ''; sessionStorage.removeItem('cpq:openSession'); } catch {}
-        if (openId) { BOOT_PENDING = false; await openSession(openId); return; }
+        if (openId) {
+          const restored = await openSession(openId);
+          if (restored) {
+            try { sessionStorage.removeItem('cpq:openSession'); } catch (e) {}
+            BOOT_PENDING = false;
+            wfMaybePromptStart();
+          } else {
+            $('stepBadge').textContent = '恢复失败';
+            addErrorBubble('原报价会话暂时读取失败，请重试或从历史记录打开；不会从头新建报价。');
+          }
+          return;
+        }
+        const nw = await cpqAuthFetch(AGENT_URL + '/api/new', { method: 'POST' }).then(r => {
+          if (!r.ok) throw new Error('新建报价失败');
+          return r.json();
+        });
+        if (!nw.id) throw new Error('新建报价未返回会话ID');
+        currentSessionId = nw.id;
+        pinQuoteSession(currentSessionId);
+        try {
+          const mine = JSON.parse(localStorage.getItem('cpq:mySessions') || '[]');
+          if (mine.indexOf(nw.id) < 0) { mine.push(nw.id); localStorage.setItem('cpq:mySessions', JSON.stringify(mine.slice(-200))); }
+        } catch (e) {}
         await wfSyncCard(1);   // 登录后：新会话登记为一张报价卡片（创建人=当前用户）
+        await restoreQuoteFiles(true);
         await wfRefresh();     // 先匹配角色：第 1 步归谁做、我能不能做（决定下面是否自动开工）
-      } catch {
-        setConn(false);
-        $('panelPlaceholder').innerHTML =
-          '<i class="ti ti-plug-x"></i><div>未连接到报价助手服务。<br>请在 配置报价CPQ 目录运行 <code>python cpq_agent_server.py</code> 后刷新本页。</div>';
-        addErrorBubble('无法连接报价助手服务（' + AGENT_URL + '）。请先运行：python cpq_agent_server.py，然后刷新页面。');
+        await checkTechResultHandoff();   // 工艺回传的待确认结果：登录后自动渲染（Spec §2.4）
+      } catch (error) {
+        const placeholder = $('panelPlaceholder');
+        if (urlSessionId || currentSessionId) {
+          $('stepBadge').textContent = '恢复失败';
+          addErrorBubble('报价进度或字段暂时恢复失败：' + ((error && error.message) || '读取失败') + '。原会话保留，请重试；不会从头新建。');
+        } else {
+          setConn(false);
+          if (placeholder) placeholder.innerHTML =
+            '<i class="ti ti-plug-x"></i><div>未连接到报价助手服务，请检查服务后重试。</div>';
+          addErrorBubble('无法连接报价助手服务（' + AGENT_URL + '）：' + ((error && error.message) || '读取失败'));
+        }
         return;
       }
 
@@ -4348,7 +5753,11 @@
       if (projectName || customer) bubbleParts.push('项目：' + (projectName || '-') + '（客户：' + (customer || '-') + '）');
       if (requirement) bubbleParts.push(requirement);
       if (files.length) bubbleParts.push('附件：' + files.join('、'));
-      if (bubbleParts.length) { kickoffBubble = bubbleParts.join('\n'); addUserBubble(kickoffBubble); }
+      if (bubbleParts.length) {
+        kickoffBubble = bubbleParts.join('\n');
+        addUserBubble(kickoffBubble);
+        markInitialRequirementEcho(kickoffBubble);   // runStep1 再回显同一条时跳过
+      }
 
       // 右侧表结构写死、已预渲染出空骨架；进第 1 步即可看到 6 个固定分区
       setStep(1);
@@ -4400,7 +5809,11 @@
 
     // 登录态就绪/变化时重算工作流权限（cpq_auth.js 在本脚本之后加载，事件保证时序正确）
     // 登录/登出后：重建卡片归属 -> 刷新权限 -> 重新判定准入（登录即解锁，登出即锁回去）
-    const onAuthChanged = () => wfSyncCard(currentStep).then(() => wfRefresh()).then(wfGate);
+    const onAuthChanged = () => {
+      // 启动/回放由boot负责；登录态就绪不能抢先登记空卡或启动旧步骤。
+      if (BOOT_PENDING || QUOTE_REPLAYING) return;
+      return wfRefresh(true).then(wfGate);
+    };
     document.addEventListener('cpq-auth-ready', onAuthChanged);
     document.addEventListener('cpq-auth-change', onAuthChanged);
 

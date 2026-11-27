@@ -1,0 +1,454 @@
+/* 2.1 DWG / DXF 图纸解析链路面板（Spec docs/specs/drawing-flow-frontend-wiring.md）
+   只服务 #drawingFlowPanel：步骤表 + CAD IR 摘要。*/
+.drawing-flow-panel {
+  margin-top: 10px;
+  border: 1px solid var(--border-color, #e7e7ea);
+  border-radius: 8px;
+  background: #fff;
+  padding: 10px 12px;
+  overflow: auto;
+}
+.drawing-flow-panel[hidden] { display: none; }
+.drawing-flow-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary, #1f2023);
+  margin-bottom: 8px;
+}
+.drawing-flow-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.drawing-flow-row td { padding: 5px 8px; border-top: 1px solid var(--border-color, #e7e7ea); vertical-align: top; }
+.drawing-flow-step { white-space: nowrap; color: var(--text-primary, #1f2023); }
+.drawing-flow-status { white-space: nowrap; color: var(--text-secondary, #62636d); }
+.drawing-flow-completed .drawing-flow-status { color: #10B981; }
+.drawing-flow-failed .drawing-flow-status { color: #ef4444; }
+.drawing-flow-blocked .drawing-flow-status,
+.drawing-flow-unavailable .drawing-flow-status { color: #f59e0b; }
+.drawing-flow-error { color: #ef4444; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11px; }
+.drawing-flow-cad-ir { margin-top: 8px; font-size: 12px; color: var(--text-primary, #1f2023); }
+.drawing-flow-cad-ir.drawing-flow-empty { color: var(--text-tertiary, #9a9ba6); }
+.drawing-flow-types {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--text-secondary, #62636d);
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  line-height: 1.6;
+}
+
+/* 2.1 右栏零件面板（Spec docs/specs/packaging-parts-selectable-panel.md）
+   只服务 #packagingPartPanel：轮廓（后端坐标 + viewBox）+ 事实 + 证据。
+   滚动权收归 `.drawing-model-column[data-qq-fill]` 一处（Spec
+   `packaging-2-1-right-pane-single-part-figure.md` §C6）：面板不再自持滚动条，
+   整栏一起滚（用户要的「完整地滑」）。 */
+.packaging-part-panel {
+  border: 1px solid var(--border-color, #e7e7ea);
+  border-radius: 8px;
+  background: #fff;
+  padding: 10px 12px;
+}
+.packaging-part-panel[hidden] { display: none; }
+.packaging-part-head { margin-bottom: 8px; }
+.packaging-part-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary, #1f2023);
+}
+.packaging-part-outline { margin-bottom: 10px; }
+.packaging-part-svg {
+  width: 100%;
+  max-height: 260px;
+  display: block;
+  background: #fafafb;
+  border-radius: 6px;
+}
+/* 零件图使用与栏宽相同的高度；缩放 / 平移只改 SVG transform。 */
+.packaging-part-shape-viewport {
+  position: relative;
+  flex: none;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  height: auto;
+  overflow: hidden;
+  touch-action: none;
+  background: #fafafb;
+  border-radius: 6px;
+}
+.packaging-part-shape-viewport svg {
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  display: block;
+  background: transparent;
+}
+.packaging-part-shape-bar {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.packaging-part-shape-zoom {
+  font-size: 11px;
+  color: var(--text-muted, #6b7280);
+}
+.packaging-part-shape-viewport[data-qq-shape-dragging] {
+  cursor: grabbing;
+}
+.packaging-cad-rule-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding: 8px 2px;
+  color: var(--text-muted, #6b7280);
+  font-size: 11px;
+}
+.packaging-cad-rule-legend span::before {
+  content: "";
+  display: inline-block;
+  width: 14px;
+  margin-right: 4px;
+  border-top: 2px solid var(--rule-colour);
+  vertical-align: middle;
+}
+.packaging-part-polygon {
+  fill: rgba(16, 185, 129, 0.12);
+  stroke: #10B981;
+  stroke-width: 1;
+}
+.packaging-part-polygon.is-open {
+  fill: none;
+  stroke: #f59e0b;
+  stroke-dasharray: 4 3;
+}
+.packaging-part-polygon.is-unavailable { fill: none; stroke: #9a9ba6; stroke-dasharray: 2 3; }
+.packaging-part-box {
+  fill: none;
+  stroke: #f59e0b;
+  stroke-width: 1;
+  stroke-dasharray: 4 3;
+}
+.packaging-part-note {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--text-secondary, #62636d);
+}
+/* 件级轮廓出路（Spec `packaging-open-outline-part-needs-a-way-out.md` §2.4）：人签的字
+   必须与几何闭合分开显示 —— 它是"人放行的"，不是"算出来的"。 */
+.part-outline-signoff {
+  margin-left: 6px;
+  padding: 1px 6px;
+  border: 1px solid #f59e0b;
+  border-radius: 8px;
+  color: #b45309;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.packaging-part-facts {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 10px;
+  font-size: 12px;
+}
+.packaging-part-fact { display: flex; gap: 8px; }
+.packaging-part-fact .label { color: var(--text-tertiary, #9a9ba6); min-width: 84px; }
+.packaging-part-fact .value { color: var(--text-primary, #1f2023); }
+.packaging-part-evidence { display: flex; flex-direction: column; gap: 3px; font-size: 11px; }
+.packaging-part-evidence-row {
+  display: flex;
+  gap: 8px;
+  color: var(--text-secondary, #62636d);
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+}
+.packaging-part-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+/* BOM 业务角色的人工映射（Spec packaging-part-role-manual-mapping.md §4.5）：
+   「角色未映射 n 行」必须看得见，每一行都能就地选候选角色并提交。 */
+.packaging-role-map {
+  margin-top: 6px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--line, #e5e7eb);
+}
+
+.role-map-summary {
+  font-size: 12px;
+  color: var(--text-muted, #6b7280);
+  margin-bottom: 6px;
+}
+
+.role-map-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.role-map-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.role-map-row .role-map-key {
+  font-family: monospace;
+}
+
+.role-map-row .role-map-part {
+  color: var(--text-muted, #6b7280);
+}
+
+.role-map-row select {
+  max-width: 140px;
+}
+
+.role-map-empty,
+/* 静默降级的披露（Spec `packaging-silent-degradation-disclosure.md` §4）：读不到 ≠ 没有。 */
+.role-map-warning {
+  margin: 4px 0;
+  padding: 4px 8px;
+  border-left: 3px solid #f59e0b;
+  background: rgba(245, 158, 11, 0.08);
+  color: #b45309;
+  font-size: 12px;
+}
+.role-map-note {
+  font-size: 12px;
+  color: var(--text-muted, #6b7280);
+}
+
+/* 2.1 零件树的种类折叠与三笔账（Spec `packaging-parts-list-visibility-and-kinds.md` §2.5）：
+   一种一行、点开看这一种的件；截断/过滤提示各自一行，样式只做区分，不改既有设计变量。 */
+.kind-row {
+  cursor: pointer;
+}
+
+.kind-row:hover {
+  border-color: var(--color-primary);
+}
+
+.kind-parts {
+  padding-left: 14px;
+}
+
+.part-count-note,
+.part-truncated-note,
+.part-filtered-note {
+  padding: 4px 2px;
+  font-size: 11px;
+  color: var(--text-muted, #6b7280);
+}
+
+.part-truncated-note .btn {
+  margin-left: 6px;
+}
+
+/* 包装 DWG 的 CAD 平面图（Spec `packaging-business-parts-and-cad-plan-view.md` §6.2）：
+   右栏显示图纸原本的平面图；未选中任何一件时是整张平面图（点图选件的入口），
+   选中一件业务部件时这块图改成只画这一件（Spec
+   `packaging-2-1-right-pane-single-part-figure.md` §C1）。
+   滚动权收归 `.drawing-model-column[data-qq-fill]` 一处（同上 §C6，本块不吃满整栏）。
+   只新增样式，不新增设计变量 —— 颜色沿用既有 var(...) 兜底写法。 */
+.packaging-cad-plan {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 0;
+  padding: 6px 8px;
+}
+
+.packaging-cad-plan-hint {
+  font-size: 11px;
+  color: var(--text-muted, #6b7280);
+}
+
+.packaging-cad-plan-note {
+  font-size: 11px;
+  color: var(--warning, #b7791f);
+}
+
+.packaging-cad-plan-svg {
+  width: 100%;
+  /* 2026-09-24 按用户口径翻倍：min-height 220 → 440（3D 视图里看零件的地方太矮）。 */
+  min-height: 440px;
+  background: var(--surface, #fff);
+  border: 1px solid var(--border, #e5e7eb);
+  border-radius: 6px;
+}
+
+.packaging-cad-scene-entity.is-annotation,
+.packaging-cad-scene-text.is-annotation {
+  stroke-dasharray: 4 3;
+  opacity: 0.7;
+}
+
+/* 预览里的 DWG 图复用同一套缩放视口（Spec `packaging-2-1-part-figure-fidelity.md` §C1）：
+   视口自己给高度，svg 交给视口撑满（否则 `.file-preview-drawing .packaging-cad-plan-svg`
+   的 max-height 会把图裁在视口中间）。 */
+.file-preview-drawing .packaging-part-shape-viewport { height: auto; aspect-ratio: 1 / 1; max-width: 640px; max-height: 640px; }
+.file-preview-drawing .packaging-part-shape-viewport svg { max-height: none; }
+
+.packaging-cad-plan-entity.is-dimmed {
+  opacity: 0.18;
+}
+
+.packaging-cad-plan-entity.is-highlighted {
+  stroke-width: 2.5;
+  filter: drop-shadow(0 0 2px rgba(31, 111, 235, 0.6));
+}
+
+/* 有几何分量但还没有业务部件清单时的左栏说明（Spec §2 第 5 条）：说清"这是几何证据，
+   不是业务零件"，并给导入权威清单的出口 —— 绝不用几百个几何分量冒充业务零件。 */
+.packaging-business-missing {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 2px 10px;
+  border-bottom: 1px dashed var(--border, #e5e7eb);
+}
+
+.packaging-business-missing-text {
+  font-size: 12px;
+  color: var(--warning, #b7791f);
+}
+
+.packaging-business-missing-action {
+  font-size: 11px;
+  color: var(--text-muted, #6b7280);
+}
+
+.packaging-business-head {
+  font-size: 11px;
+  color: var(--text-muted, #6b7280);
+  padding: 4px 2px;
+}
+
+.packaging-business-part .part-note {
+  font-size: 11px;
+  color: var(--text-muted, #6b7280);
+}
+
+/* 零件行里的紧凑动作（Spec `packaging-28-part-auto-resolution-and-2d-board-cleanup.md` §6.3）：
+   窄栏里不许塞页面级大按钮（`.btn` / `.btn-secondary`），同一行最多两颗也撑不出横向滚动。 */
+.part-row-action {
+  min-height: 26px;
+  padding: 4px 8px;
+  border: 1px solid var(--color-primary-border, #B4D0F8);
+  border-radius: 6px;
+  background: #fff;
+  color: var(--color-primary, #0060E6);
+  font-size: 11px;
+  line-height: 16px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.part-row-action:hover:not(:disabled) {
+  background: var(--color-primary-light, #E6F0FD);
+}
+
+.part-row-action:disabled {
+  color: #9aa4b0;
+  border-color: #dde3ea;
+  background: #f5f7fa;
+  cursor: not-allowed;
+}
+
+.packaging-sections { width: 100%; min-width: 0; }
+.packaging-sections summary { cursor: pointer; padding: 6px 0; }
+.packaging-sections summary:hover { background: var(--color-primary-light, #E6F0FD); }
+.packaging-sections fieldset {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  min-width: 0; margin: 8px 0; padding: 10px;
+  border: 1px solid var(--color-primary-border, #B4D0F8); border-radius: 6px;
+}
+.packaging-sections label { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.packaging-sections input { min-width: 0; width: 100px; max-width: 100%; }
+.packaging-sections [data-section-name], .packaging-sections [data-section-note] { width: 180px; }
+.packaging-sections select { min-width: 0; max-width: 100%; }
+.packaging-size-form { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 10px 0; min-width: 0; }
+.packaging-size-form label { display: inline-flex; align-items: center; gap: 6px; }
+.packaging-size-form input, .packaging-sections input, .packaging-sections select {
+  box-sizing: border-box; padding: 6px 8px; border: 1px solid var(--border-color, #e2e5ea);
+  border-radius: 6px; background: #fff; color: var(--text-primary, #24252b); font-size: 12px;
+}
+.packaging-size-form input { width: 90px; min-width: 0; max-width: 100%; }
+.packaging-size-form #packagingSizeNote { width: 240px; }
+.packaging-sections select[multiple] { width: min(100%, 280px); }
+.packaging-sections select[multiple] option { padding: 6px 8px; }
+.packaging-size-form input:focus-visible, .packaging-sections input:focus-visible, .packaging-sections select:focus-visible {
+  outline: 2px solid var(--color-primary-border, #B4D0F8); border-color: var(--color-primary, #0060E6);
+}
+.packaging-part-shape-bar { max-width: 100%; flex-wrap: wrap; justify-content: flex-end; }
+.packaging-part-shape-bar select { max-width: 150px; }
+
+/* 候选提示、下拉与图集不占 SVG 的正方形画布；100% 是 fit-to-view 的相对倍率。 */
+#packagingCadPlanViewer .packaging-part-shape-bar { position: static; padding: 8px 0; }
+#packagingCadPlanViewer .packaging-part-shape-viewport { width: min(100%, 58vh); margin-inline: auto; }
+.drawing-model-column[data-qq-fill] #modelPanes { flex: 0 0 auto; overflow: visible; }
+.drawing-model-column[data-qq-fill] #packagingPartPanel { flex: none; }
+.packaging-candidate-gallery { margin: 8px 0; }
+.packaging-candidate-gallery > summary { cursor: pointer; padding: 8px; border-radius: 6px; }
+.packaging-candidate-gallery > summary:hover { background: var(--color-primary-light, #E6F0FD); }
+.packaging-candidate-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.packaging-candidate-tile { min-width: 0; padding: 8px; border: 1px solid var(--border-color, #e7e7ea); border-radius: 8px; background: #fff; font-size: 11px; }
+.packaging-candidate-tile.is-selected { border-color: var(--color-primary, #0060E6); }
+.packaging-candidate-preview { display: block; width: 100%; aspect-ratio: 1; padding: 4px; border: 0; border-radius: 6px; background: #fff; cursor: pointer; }
+.packaging-candidate-preview:hover { background: var(--color-primary-light, #E6F0FD); }
+.packaging-candidate-preview svg { display: block; width: 100%; height: 100%; pointer-events: none; }
+.packaging-candidate-source { overflow-wrap: anywhere; color: var(--text-secondary, #62636d); margin-top: 4px; }
+
+/* 零件树子动作（工艺推荐 / 单件成本）：与 `.part-row-action` 同一尺寸体系，不再是页面级大按钮。 */
+.part-subaction-process,
+.part-subaction-cost {
+  min-height: 26px;
+  padding: 4px 8px;
+  border: 1px solid var(--color-primary-border, #B4D0F8);
+  border-radius: 6px;
+  background: #fff;
+  color: var(--color-primary, #0060E6);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.part-subaction-cost {
+  color: var(--color-green, #2f6f4f);
+}
+
+/* 几何区域只进"几何诊断 / 映射证据"折叠区，默认收起（Spec §4）：263 个分量是几何事实，
+   不是客户说的 28 件业务部件 —— 左栏不该把它们当零件列出来。 */
+.geometry-diagnostics {
+  margin: 8px 0 4px;
+  border-top: 1px dashed var(--border-light, #e2e6ea);
+  padding-top: 6px;
+}
+
+.geometry-diagnostics > summary {
+  cursor: pointer;
+  font-size: 11px;
+  color: var(--text-muted, #6b7280);
+}
+
+.geometry-diagnostics-body {
+  margin-top: 6px;
+}
+
+/* 完整 CAD 场景的图层显隐条（Spec §5）：显隐只是视图，不改几何、不丢图元。 */
+.packaging-cad-layer-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--text-muted, #6b7280);
+  padding: 2px 0 4px;
+}
+
+.packaging-cad-layer-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}

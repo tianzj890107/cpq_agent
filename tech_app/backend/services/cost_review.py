@@ -1,17 +1,17 @@
 """
-2.3 成本测算 —— CPQ 技术工艺，财务经理的步骤。
+2.3 成本测算 —— CPQ 技术工艺，报价人员的步骤。
 
-分工：**工艺经理出工艺与用量（2.1 / 2.2），财务经理据此核算成本并对数字负责。**
-2.2 结束时工艺经理点「确认工艺并发送至财务做成本测算」，任务落到财务这里；
-财务在本页把零件成本与组装成本逐项算出来、汇总，然后选三个去向之一：
+分工：**工艺经理出工艺与用量（2.1 / 2.2），报价人员据此核算成本并对数字负责。**
+2.2 结束时工艺经理点「确认工艺并发送至报价人员做成本测算」，任务落到报价人员这里；
+报价人员在本页把零件成本与组装成本逐项算出来、汇总，然后选三个去向之一：
 写入数据库 / 发送至报价 / 退回工艺经理复核。
 
 三条硬约束：
 
 1. **不联网**。这一步只依据企业成本库里已有的物料价、费率、计价系数，以及模型的
    工程经验来估。原来零件与整机测算都会在库内有缺口时开 web_search 补行情价 ——
-   财务口径不接受一个来路是"网上搜的"的单价，报价那头也没法追溯。所以这里一律
-   web=False，库里没有的写进 open_questions 让财务自己询价。
+   报价人员口径不接受一个来路是"网上搜的"的单价，报价那头也没法追溯。所以这里一律
+   web=False，库里没有的写进 open_questions 让报价人员自己询价。
 2. **口径唯一**。仍然走 cost_model：材料逐项累加，人工/制费/加工按固定系数推导。
    零件、整机、汇总三处用的是同一套 breakdown，不另起炉灶。
 3. **不复制数据**。零件成本读写 store.save_cost(project_id, part_id)，整机成本读写
@@ -20,10 +20,11 @@
 """
 from __future__ import annotations
 
+import math
 from typing import Callable, List, Optional, Tuple
 
 from ..models.cost_review import CostReview, CostReviewWaiver, merge_totals
-from ..models.ir import DesignIR
+from ..models.ir import DesignIR, Part
 from ..storage import store
 from ..time_utils import now_cst_str
 from . import cost as cost_svc
@@ -63,20 +64,103 @@ def save_review(project_id: str, review: CostReview, author: str = "system") -> 
 # --------------------------------------------------------------------------- #
 # 汇总
 # --------------------------------------------------------------------------- #
+def ir_from_packaging_parts(doc) -> Optional[DesignIR]:
+    """包装（DWG 图纸）项目的零件文档 → 与技术侧 IR **同形**的零件清单（纯函数、只读）。
+
+    包装项目不往 IR 写零件（`store.load_ir` 是空的），零件在 `packaging_parts` 文档里
+    （2.1 那一趟解析拆出来的，唯一事实源）。不认这一份，这个项目的零件在这个口径下
+    就一件都看不见 —— 判成「还没有可测算的零件」，而 2.1 明明有 263 件。
+    """
+    rows = (doc.get("business_parts") if "business_parts" in doc else doc.get("parts")) if isinstance(doc, dict) else None
+    if not isinstance(rows, list):
+        return None
+    parts: List[Part] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        part_id = str(row.get("business_part_code") or row.get("part_code") or row.get("part_id") or "").strip()
+        if not part_id:
+            continue
+        parts.append(Part(part_id=part_id, name=str(row.get("name") or ""), quantity=1))
+    if not parts:
+        return None
+    return DesignIR(device_name="包装（DWG 图纸）零件", design_intent="来自图纸解析",
+                    parts=parts)
+
+
+def parts_source(project_id: str, ir: Optional[DesignIR]) -> Optional[DesignIR]:
+    """零件来源：技术侧 IR 有零件就用它；IR 为空时退到包装解析产物（Spec §2.1）。
+
+    两条来源在**同一个口径**（本模块的 summarize）里合并，不另算一份。
+    """
+    requirement = store.load_requirement(project_id) or {}
+    if (requirement.get("data") or {}).get("industry") == "packaging":
+        from . import packaging_parts
+        # No fallback to geometry fragments, including empty/failed business catalogs.
+        return ir_from_packaging_parts(packaging_parts.load_business_parts(project_id))
+    if ir is not None and ir.parts:
+        return ir
+    try:
+        from . import packaging_parts
+
+        doc = packaging_parts.load_parts(project_id)
+    except Exception:  # noqa: BLE001 - 只读派生视图：读不到就沿用技术侧口径
+        doc = None
+    return ir_from_packaging_parts(doc) or ir
+
+
 def _part_rows(project_id: str, ir: Optional[DesignIR]) -> List[dict]:
-    """逐个零件：算没算过、单件多少、单台用量多少、小计多少。"""
+    """逐个零件：算没算过、单件多少、单台用量多少、小计多少。
+
+    包装项目走的是 `## 412` 的单件「按清单尺寸」口径 —— 它只回放历史单件记录、
+    不参与统一公式账（统一账在 `summarize()` 的包装分支里读 `packaging_cost_ledger`，
+    Spec `packaging-single-cost-ledger.md`）。历史单件记录与当前业务件清单版本不一致
+    （`packaging_conclusions.usable`）时如实标 stale / 不给金额，不拿旧价冒充当前成本。
+    """
     rows: List[dict] = []
+    requirement = store.load_requirement(project_id) or {}
+    packaging = (requirement.get("data") or {}).get("industry") == "packaging"
+    business_doc = {}
+    if packaging:
+        from . import packaging_parts
+        business_doc = packaging_parts.load_business_parts(project_id) or {}
     for part in (ir.parts if ir else []):
-        saved = store.load_cost(project_id, part.part_id)
-        breakdown = cost_model.breakdown(saved) if saved else {}
+        conclusion = {}
+        if packaging:
+            from . import packaging_parts
+            from . import packaging_conclusions
+            conclusion = packaging_parts.load_part_cost(project_id, part.part_id) or {}
+            valid = packaging_conclusions.usable(project_id, conclusion, business_doc)
+            saved = conclusion.get("analysis") if valid else None
+        else:
+            saved = store.load_cost(project_id, part.part_id)
+        if packaging:
+            amounts = []
+            for item in (saved or {}).get("items") or []:
+                try:
+                    amount = float(item["amount"])
+                    if not math.isfinite(amount) or amount < 0:
+                        raise ValueError("invalid material cost")
+                    amounts.append(amount)
+                except (KeyError, TypeError, ValueError):
+                    amounts = []
+                    saved = None
+                    break
+            total = sum(amounts)
+            breakdown = ({"material": total, "labor": 0, "overhead": 0,
+                          "machining": 0, "total": total} if amounts else {})
+        else:
+            breakdown = cost_model.breakdown(saved) if saved else {}
         quantity = max(1, int(part.quantity or 1))
         unit = float(breakdown.get("total") or 0)
         rows.append({
             "id": part.part_id,
             "name": part.name or "",
             "kind": "part",
+            "cost_scope": "material_only" if packaging else "part",
             "quantity": quantity,
             "has_cost": bool(saved and (saved.get("items") or [])),
+            "cost_stale": bool(packaging and conclusion and not valid),
             "item_count": len((saved or {}).get("items") or []),
             "breakdown": breakdown,
             "unit_cost": round(unit, 2),
@@ -108,7 +192,7 @@ def _assembly_row(plan) -> dict:
     }
 
 
-def summarize(project_id: str, ir: Optional[DesignIR], plan) -> dict:
+def summarize(project_id: str, ir: Optional[DesignIR], plan, *, include_details=True) -> dict:
     """2.3 的全貌：零件逐项 + 整机 + 两种口径的合计。
 
     给两个合计是有意的，它们回答不同的问题：
@@ -117,7 +201,22 @@ def summarize(project_id: str, ir: Optional[DesignIR], plan) -> dict:
                        逐个零件引过来的），再加组装工序的人工与费用。
     所以对外报价用的是 assembly，不是两者相加 —— 相加会把零件成本算两遍。
     """
-    parts = _part_rows(project_id, ir)
+    requirement = store.load_requirement(project_id) or {}
+    if (requirement.get('data') or {}).get('industry') == 'packaging':
+        from . import packaging_cost
+        from . import packaging_cost_ledger
+        result = (packaging_cost_ledger.load(project_id) if include_details else
+                  packaging_cost_ledger.load(project_id, include_details=False))
+        counts = result.get('counts') or {}
+        # 「能不能用」只有**一个**裁决源（Spec `chain-consistency-batch1.md` §2.2 / §8）：
+        # 提示缺口不阻断、依据漂移（stale）阻断；账本侧的「缺件 / 零元 / 失配」照旧要求齐整。
+        # 零件一件都没有（账本还没建立）不算「缺件」—— 那是 4.1 的待测算态，不在这里回答。
+        result['ready'] = bool(
+            result.get('reconciled') and counts.get('assembly_costed')
+            and not counts.get('missing') and not counts.get('zero')
+            and packaging_cost.readiness_verdict(result.get('packaging_cost'))['formal_ready'])
+        return result
+    parts = _part_rows(project_id, parts_source(project_id, ir))
     assembly = _assembly_row(plan)
     parts_total = merge_totals([row["breakdown"] for row in parts
                                 for _ in range(row["quantity"])])
@@ -126,6 +225,11 @@ def summarize(project_id: str, ir: Optional[DesignIR], plan) -> dict:
     # 但 has_cost 是真。零元的行要单独点名，不能让它一路送到报价。
     zero = [row["id"] for row in parts + [assembly]
             if row["has_cost"] and row["unit_cost"] <= 0]
+    requirement = store.load_requirement(project_id) or {}
+    packaging_result = None
+    # 包装成本的「能不能用」只有**一个**裁决源（Spec `chain-consistency-batch1.md` §2.2）：
+    # 提示缺口不阻断、依据漂移（stale）阻断。这里只取结论，不另判一份。
+    packaging_ready = None
     return {
         "parts": parts,
         "assembly": assembly,
@@ -139,7 +243,9 @@ def summarize(project_id: str, ir: Optional[DesignIR], plan) -> dict:
             "zero": zero,
             "assembly_costed": assembly["has_cost"],
         },
-        "ready": bool(parts) and not missing and assembly["has_cost"] and not zero,
+        "ready": (bool(parts) and not missing and assembly["has_cost"] and not zero
+                  and (packaging_ready is None or packaging_ready)),
+        "packaging_cost": packaging_result,
     }
 
 
@@ -157,6 +263,48 @@ def confirm_gaps(project_id: str, ir: Optional[DesignIR], plan,
     counts = data["counts"]
     codes: List[str] = []
     fields: List[str] = []
+    # 提示性缺口（Spec `chain-consistency-batch1.md` §2.2）：**不进**「必须重签」的阻断集合，
+    # 但也**不许静默丢弃** —— 单独一份披露清单带给界面。
+    advisory_codes: List[str] = []
+    advisory_fields: List[str] = []
+    packaging = data.get("packaging_cost") or {}
+    if packaging:
+        requirement = store.load_requirement(project_id) or {}
+        requirement_data = requirement.get("data") or {}
+        from . import requirement_service
+        requirement_data=requirement_service.resolved_packaging_order_data(requirement_data)
+        try:
+            wanted = float(requirement_data.get("quote_quantity"))
+            computed = float(packaging.get("quote_quantity"))
+        except (TypeError, ValueError):
+            wanted = computed = None
+        if (requirement_data.get("industry") == "packaging" and wanted is not None
+                and computed is not None and math.isfinite(wanted) and math.isfinite(computed)
+                and wanted > 0 and computed > 0 and wanted != computed):
+            codes.append(f"packaging:quantity:{computed:g}:{wanted:g}")
+            fields.append(f"包装成本按 {computed:g} 只测算，但当前报价为 {wanted:g} 只，须重新测算")
+    if packaging.get("stale"):
+        codes.append("packaging:stale")
+        fields.append("包装成本依据已变化，需要重新测算")
+    if packaging and data.get('reconciled') is False:
+        codes.append('packaging:ledger_mismatch')
+        fields.append('成本明细与总额未对齐：'+ '、'.join(data.get('reconciliation_errors') or []))
+    for index, gap in enumerate(packaging.get("gaps") or []):
+        if not isinstance(gap, dict):
+            continue
+        key = "packaging:gap:%s:%s" % (gap.get("code") or "unknown", index)
+        label = str(gap.get("message") or gap.get("code") or "包装成本证据不完整")
+        severity = "blocking"
+        if packaging:
+            from . import packaging_cost
+            raw = (packaging_cost.gap_evidence(packaging, gap) or {}).get("severity")
+            severity = str(raw or "").strip().lower() or "blocking"
+        if severity == "blocking":
+            codes.append(key)
+            fields.append(label)
+        else:
+            advisory_codes.append(key)
+            advisory_fields.append(label)
     for part_id in counts["missing"]:
         codes.append(f"part:{part_id}:missing")
         fields.append(f"零件 {part_id} 没算成本")
@@ -173,6 +321,11 @@ def confirm_gaps(project_id: str, ir: Optional[DesignIR], plan,
         "codes": codes,
         "fields": fields,
         "count": len(codes),
+        # 阻断集合 = `codes`（签字覆盖判定读的就是它）；提示集合独立披露。
+        "blocking_codes": list(codes),
+        "advisory_codes": advisory_codes,
+        "advisory_fields": advisory_fields,
+        "advisory_count": len(advisory_codes),
         "parts": counts["parts"],
         "text": ("；".join(fields) + "。" if fields else ""),
     }
@@ -243,38 +396,63 @@ def waiver_summary(review: CostReview) -> Optional[dict]:
     }
 
 
-def payload(project_id: str, ir: Optional[DesignIR], plan, review: CostReview) -> dict:
+def payload(project_id: str, ir: Optional[DesignIR], plan, review: CostReview, *, data=None, include_details=True) -> dict:
     """接口统一返回体。前端只认这一种形状。"""
-    data = summarize(project_id, ir, plan)
+    data = data if data is not None else (summarize(project_id, ir, plan) if include_details else
+                                        summarize(project_id, ir, plan, include_details=False))
     written = plan.material_writes[-1] if plan.material_writes else None
     # 「整合参数」这个收口环节从 2.2 搬到了这里：报价必填项要在**出成本、发报价之前**
-    # 补齐，而发报价已经是财务的动作。表格的行由 DA 字典定，见 product_params。
-    checklist = product_params.checklist(plan.params) if plan.params else None
+    # 补齐，而发报价已经是报价人员的动作。表格的行由 DA 字典定，见 product_params。
+    # 4.3 的价格测算单按行业锁定的族出清单：包装项目看的是盒型/内尺寸，不是工作温度。
+    family = integration.project_family(project_id)
+    checklist = product_params.checklist(plan.params, family) if plan.params else None
     review_dict = review.model_dump()
     review_dict["params_final"] = bool(plan.params_final)
-    # 「带缺口继续」的签字与"报价必填到底齐没齐"要一并交给财务：缺口是**人签过字的**，
-    # 就不能再按同一批缺口把财务拦在门口（L1 生成依赖与 L4 写库 / 发报价 / 审核发布
+    # 「带缺口继续」的签字与"报价必填到底齐没齐"要一并交给报价人员：缺口是**人签过字的**，
+    # 就不能再按同一批缺口把报价人员拦在门口（L1 生成依赖与 L4 写库 / 发报价 / 审核发布
     # 仍各自硬校验，不受影响）。复用 integration 的唯一实现，这里不另算一份。
-    review_dict["params_complete"] = bool(plan.params) and not integration.missing_required(plan)
+    review_dict["params_complete"] = (bool(plan.params)
+                                      and not integration.missing_required(plan, family))
     review_dict["waiver"] = integration.waiver_summary(plan)
     # 本步自己的缺口与签字：前端据此决定「仍要继续」还弹不弹 —— 同一批缺口签过字就
     # 不弹第二次；缺口本身如实带出去（签字只放行，不抹掉）。
     review_dict["gaps"] = confirm_gaps(project_id, ir, plan, data)
     review_dict["cost_waiver"] = waiver_summary(review)
+    covered=waiver_covers(review,review_dict['gaps']['codes'])
+    review_dict['confirmation_mode']=('internal_estimate' if review.confirmed and covered is not None
+        else 'needs_reconfirmation' if review.confirmed and review_dict['gaps']['codes'] else 'confirmed' if review.confirmed else 'unconfirmed')
+    requirement = store.load_requirement(project_id) or {}
+    req_data = requirement.get("data") or {}
+    from . import requirement_service
+    req_data=requirement_service.resolved_packaging_order_data(req_data)
+    packaging = req_data.get("industry") == "packaging"
+    def batch(value):
+        try:
+            number = float(value)
+            return (int(number) if number.is_integer() else number) if math.isfinite(number) and number > 0 else None
+        except (ValueError, TypeError):
+            return None
+    quote_quantity = batch(req_data.get("quote_quantity")) if packaging else None
+    cost_quantity = batch((data.get("packaging_cost") or {}).get("quote_quantity")) if packaging else None
     return {
         "review": review_dict,
         "param_checklist": checklist,
         "params_plan": plan.params.model_dump() if plan.params else None,
-        "required_missing": len(integration.missing_required(plan)),
+        "required_missing": len(integration.missing_required(plan, family)),
         # 参数表里「成品编码」那一格要按它决定是显示「由系统生成」还是给出警告，
         # 说明手上这个号主数据里并不存在。
         "has_material_code": bool(plan.material_writes),
-        # 财务看板要能一眼看出"缺的这几项工艺经理签过字了"：params_complete 说数齐没齐，
+        # 报价人员看板要能一眼看出"缺的这几项工艺经理签过字了"：params_complete 说数齐没齐，
         # waiver 说缺口是谁在什么时候签字放行的（没有签字时为 None）。
         "params_complete": review_dict["params_complete"],
         "waiver": review_dict["waiver"],
         **data,
-        "quantity": plan.quantity,
+        "quantity": quote_quantity if packaging else plan.quantity,
+        "quote_quantity": quote_quantity,
+        "cost_quote_quantity": cost_quantity,
+        "legacy_batch_quantity": plan.quantity,
+        "assembly_usage": 1,
+        "quantity_mismatch": bool(packaging and quote_quantity and cost_quantity and quote_quantity != cost_quantity),
         "material": ({"number": written.number, "name": written.name,
                       "unit_price": written.material_unit_price} if written else None),
         "quote_handoff": plan.quote_handoff.model_dump() if plan.quote_handoff else None,
@@ -300,7 +478,7 @@ def run_part(project_id: str, ir: DesignIR, part_id: str, quantity: int,
         progress=progress,
     )
     # needs_web_search 原本用来决定"要不要联网补价"；这一步不联网，但它仍然是
-    # "库里够不够"的现成判据 —— 不够就明说，让财务知道哪些数是估的、需要去询价。
+    # "库里够不够"的现成判据 —— 不够就明说，让报价人员知道哪些数是估的、需要去询价。
     _report(progress, "按库内依据与工程经验测算（本步不联网检索行情价）"
                       + ("；库内价格有缺口，缺的项会写进待确认，请人工询价"
                          if cost_svc.needs_web_search(lookup) else "；库内价格与费率齐全"))

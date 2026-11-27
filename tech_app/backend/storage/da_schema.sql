@@ -58,7 +58,8 @@ CREATE TABLE IF NOT EXISTS kb_component (
     owner               TEXT,
     created_by          TEXT,
     created_at          TEXT,
-    updated_at          TEXT
+    updated_at          TEXT,
+    industry            TEXT   -- 行业键；空/NULL = 通用（任何行业可见），见 docs/specs/packaging-knowledge-base-mock-seed.md 2.1
 );
 CREATE INDEX IF NOT EXISTS ix_component_category  ON kb_component(category, lifecycle);
 CREATE INDEX IF NOT EXISTS ix_component_material  ON kb_component(default_material_code);
@@ -148,6 +149,7 @@ CREATE TABLE IF NOT EXISTS kb_standard_part (
     note                TEXT,
     status              TEXT NOT NULL DEFAULT 'active'
                         CHECK (status IN ('active', 'deprecated')),
+    industry            TEXT,  -- 行业键；空/NULL = 通用（任何行业可见），见 docs/specs/packaging-knowledge-base-mock-seed.md 2.1
     UNIQUE (standard_no, designation)
 );
 
@@ -161,7 +163,8 @@ CREATE TABLE IF NOT EXISTS kb_equipment_class (
     class_code      TEXT PRIMARY KEY,                  -- EQC-CNC-VMC
     name            TEXT NOT NULL,
     category        TEXT,
-    note            TEXT
+    note            TEXT,
+    industry            TEXT   -- 行业键；空/NULL = 通用（任何行业可见），见 docs/specs/packaging-knowledge-base-mock-seed.md 2.1
 );
 
 -- 4.4 设备资源库(现有 data/equipment.json 的扩展目标)
@@ -181,7 +184,8 @@ CREATE TABLE IF NOT EXISTS kb_equipment (
     status                  TEXT NOT NULL DEFAULT 'active'
                             CHECK (status IN ('active', 'maintenance', 'retired')),
     note                    TEXT,
-    updated_at              TEXT
+    updated_at              TEXT,
+    industry            TEXT   -- 行业键；空/NULL = 通用（任何行业可见），见 docs/specs/packaging-knowledge-base-mock-seed.md 2.1
 );
 CREATE INDEX IF NOT EXISTS ix_equipment_class ON kb_equipment(equipment_class, status);
 
@@ -212,7 +216,8 @@ CREATE TABLE IF NOT EXISTS kb_process_step (
                             CHECK (status IN ('draft', 'active', 'deprecated')),
     note                    TEXT,
     created_at              TEXT,
-    updated_at              TEXT
+    updated_at              TEXT,
+    industry            TEXT   -- 行业键；空/NULL = 通用（任何行业可见），见 docs/specs/packaging-knowledge-base-mock-seed.md 2.1
 );
 CREATE INDEX IF NOT EXISTS ix_step_type ON kb_process_step(process_type, status);
 
@@ -244,7 +249,8 @@ CREATE TABLE IF NOT EXISTS kb_process_route (
     status              TEXT NOT NULL DEFAULT 'active'
                         CHECK (status IN ('draft', 'active', 'deprecated')),
     created_at          TEXT,
-    updated_at          TEXT
+    updated_at          TEXT,
+    industry            TEXT   -- 行业键；空/NULL = 通用（任何行业可见），见 docs/specs/packaging-knowledge-base-mock-seed.md 2.1
 );
 
 CREATE TABLE IF NOT EXISTS kb_process_route_step (
@@ -268,7 +274,8 @@ CREATE TABLE IF NOT EXISTS kb_inspection_item (
     sampling_rule       TEXT,
     acceptance_criteria TEXT,
     cost_per_item       REAL,
-    note                TEXT
+    note                TEXT,
+    industry            TEXT   -- 行业键；空/NULL = 通用（任何行业可见），见 docs/specs/packaging-knowledge-base-mock-seed.md 2.1
 );
 
 
@@ -293,7 +300,8 @@ CREATE TABLE IF NOT EXISTS kb_material (
                         CHECK (status IN ('draft', 'active', 'deprecated')),
     note                TEXT,
     created_at          TEXT,
-    updated_at          TEXT
+    updated_at          TEXT,
+    industry            TEXT   -- 行业键；空/NULL = 通用（任何行业可见），见 docs/specs/packaging-knowledge-base-mock-seed.md 2.1
 );
 CREATE INDEX IF NOT EXISTS ix_material_category ON kb_material(category, status);
 CREATE INDEX IF NOT EXISTS ix_material_grade    ON kb_material(grade);
@@ -345,7 +353,8 @@ CREATE TABLE IF NOT EXISTS kb_supplier (
     status          TEXT NOT NULL DEFAULT 'active'
                     CHECK (status IN ('active', 'blacklist', 'inactive')),
     note            TEXT,
-    updated_at      TEXT
+    updated_at      TEXT,
+    industry            TEXT   -- 行业键；空/NULL = 通用（任何行业可见），见 docs/specs/packaging-knowledge-base-mock-seed.md 2.1
 );
 
 CREATE TABLE IF NOT EXISTS kb_supplier_capability (
@@ -381,7 +390,9 @@ CREATE TABLE IF NOT EXISTS kb_cost_rate (
     effective_to    TEXT,
     source          TEXT,
     approved_by     TEXT,
-    note            TEXT
+    note            TEXT,
+    industry            TEXT,  -- 行业键；空/NULL = 通用（任何行业可见），见 docs/specs/packaging-knowledge-base-mock-seed.md 2.1
+    minimum_charge  REAL   -- 最低收费（元）；NULL/0 = 不设门槛
 );
 CREATE INDEX IF NOT EXISTS ix_rate_lookup ON kb_cost_rate(rate_type, scope_type, scope_ref);
 
@@ -397,8 +408,370 @@ CREATE TABLE IF NOT EXISTS kb_cost_factor (
     effective_from  TEXT NOT NULL,
     effective_to    TEXT,
     source          TEXT,
-    note            TEXT
+    note            TEXT,
+    industry            TEXT   -- 行业键；空/NULL = 通用（任何行业可见），见 docs/specs/packaging-knowledge-base-mock-seed.md 2.1
 );
+
+-- =========================================================================
+-- L0 · 知识库:包装扩展（包装第 3 批）
+-- 口径见 docs/specs/packaging-knowledge-base-mock-seed.md 2.2；主键必须与
+-- cpq_kb.KB_KEYS 逐字一致（导入器幂等 upsert 依赖主键）。
+-- =========================================================================
+
+-- 盒型库（样例工作簿 Sheet 01盒型）
+CREATE TABLE IF NOT EXISTS kb_packaging_box_type (
+    box_type_code       TEXT PRIMARY KEY,              -- YT-RB-01001-A
+    name                TEXT NOT NULL,
+    name_en             TEXT,
+    family              TEXT,                          -- 01天地盖/02书型盒...
+    size_l_min          REAL,                          -- 可生产尺寸区间（非某一订单）
+    size_l_max          REAL,
+    size_w_min          REAL,
+    size_w_max          REAL,
+    size_h_min          REAL,
+    size_h_max          REAL,
+    fit_clearance       REAL,                          -- 配合间隙 mm（单边）
+    grey_board_thickness TEXT,                         -- 2.0（1.5/2.5可选）
+    face_paper_gsm      TEXT,                          -- 157-250
+    closure_type        TEXT,
+    part_count          INTEGER,
+    v_groove            TEXT,                          -- 是/否
+    hand_mount_ratio    TEXT,                          -- 手裱比例
+    standard_seconds    REAL,                          -- 标准工时（秒/个）
+    automation_level    TEXT,
+    moq                 INTEGER,                       -- MOQ(个)
+    sample_lead_days    INTEGER,                       -- 打样天数
+    mass_lead_days      INTEGER,                       -- 量产天数
+    load_kg             REAL,                          -- 承重 kg
+    standard_cost       REAL,                          -- 参考规格标准成本（元）
+    standardization_level TEXT,                        -- 标准共用/半定制/全定制
+    applicable_industries TEXT,
+    business_status     TEXT,                          -- 样例工作簿的「状态」列（标准/试用）
+    industry            TEXT NOT NULL DEFAULT 'packaging',
+    source_type         TEXT NOT NULL DEFAULT 'unknown'
+                        CHECK (source_type IN ('demo', 'workbook', 'dwg_confirmed', 'unknown')),
+    source_ref          TEXT,
+    source_sha256       TEXT,
+    parser_version      TEXT,
+    confirmed_by        TEXT,
+    confirmed_at        TEXT,
+    source              TEXT,
+    version             TEXT,
+    effective_from      TEXT,
+    status              TEXT NOT NULL DEFAULT 'active',
+    created_at          TEXT,
+    updated_at          TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_pkg_box_family ON kb_packaging_box_type(family, status);
+
+-- 部件构成模板（Sheet 02-盒型-部件构成）：尺寸公式是参数化配置引擎的核心
+CREATE TABLE IF NOT EXISTS kb_packaging_part_template (
+    part_code           TEXT PRIMARY KEY,              -- RB01001-P01
+    box_type_code       TEXT REFERENCES kb_packaging_box_type(box_type_code) ON DELETE CASCADE,
+    seq                 INTEGER,
+    name                TEXT,
+    component           TEXT,                          -- 上盖/下底/面纸/内托/配件
+    material            TEXT,
+    quantity            INTEGER,
+    size_expr           TEXT,                          -- 原式，如 L+4t+2c × W+4t+2c
+    size_length_expr    TEXT,                          -- 拆项（参数化展开用）
+    size_width_expr     TEXT,
+    size_height_expr    TEXT,
+    sample_value        TEXT,                          -- 示例值(mm)
+    key_process         TEXT,
+    is_optional         INTEGER NOT NULL DEFAULT 0,
+    note                TEXT,
+    industry            TEXT NOT NULL DEFAULT 'packaging',
+    source_type         TEXT NOT NULL DEFAULT 'unknown'
+                        CHECK (source_type IN ('demo', 'workbook', 'dwg_confirmed', 'unknown')),
+    source_ref          TEXT,
+    source_sha256       TEXT,
+    parser_version      TEXT,
+    confirmed_by        TEXT,
+    confirmed_at        TEXT,
+    source              TEXT,
+    version             TEXT,
+    effective_from      TEXT,
+    status              TEXT NOT NULL DEFAULT 'active',
+    created_at          TEXT,
+    updated_at          TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_pkg_part_box ON kb_packaging_part_template(box_type_code, seq);
+
+-- 工艺路线与标准工时（Sheet 03-盒型+部件-工艺路线与工时）
+CREATE TABLE IF NOT EXISTS kb_packaging_process_template (
+    box_type_code       TEXT NOT NULL REFERENCES kb_packaging_box_type(box_type_code) ON DELETE CASCADE,
+    part_code           TEXT NOT NULL,
+    seq                 INTEGER NOT NULL,              -- 工序号 10/20/30...
+    step_name           TEXT,
+    workstation         TEXT,
+    work_content        TEXT,
+    standard_seconds    REAL,
+    automation          TEXT,                          -- 自动/手工
+    control_point       TEXT,
+    parallel_ok         INTEGER,                       -- 可并行 1/0
+    industry            TEXT NOT NULL DEFAULT 'packaging',
+    source_type         TEXT NOT NULL DEFAULT 'unknown'
+                        CHECK (source_type IN ('demo', 'workbook', 'dwg_confirmed', 'unknown')),
+    source_ref          TEXT,
+    source_sha256       TEXT,
+    parser_version      TEXT,
+    confirmed_by        TEXT,
+    confirmed_at        TEXT,
+    source              TEXT,
+    version             TEXT,
+    effective_from      TEXT,
+    status              TEXT NOT NULL DEFAULT 'active',
+    created_at          TEXT,
+    updated_at          TEXT,
+    PRIMARY KEY (box_type_code, part_code, seq)
+);
+CREATE INDEX IF NOT EXISTS ix_pkg_process_part ON kb_packaging_process_template(part_code, seq);
+
+-- 内托与配件库（Sheet 04-内托与配件库）
+CREATE TABLE IF NOT EXISTS kb_packaging_insert_accessory (
+    accessory_code      TEXT PRIMARY KEY,              -- YT-IN-001 / YT-AC-001
+    name                TEXT NOT NULL,
+    material            TEXT,
+    thickness_spec      TEXT,                          -- 常用厚度(mm)
+    forming             TEXT,                          -- 成型方式
+    tooling_cost        REAL,                          -- 模具费(元)
+    unit_cost_min       REAL,                          -- 单件成本区间
+    unit_cost_max       REAL,
+    eco_attr            TEXT,                          -- 环保属性
+    applicable_category TEXT,                          -- 适配品类
+    moq                 INTEGER,
+    note                TEXT,
+    industry            TEXT NOT NULL DEFAULT 'packaging',
+    source_type         TEXT NOT NULL DEFAULT 'unknown'
+                        CHECK (source_type IN ('demo', 'workbook', 'dwg_confirmed', 'unknown')),
+    source_ref          TEXT,
+    source_sha256       TEXT,
+    parser_version      TEXT,
+    confirmed_by        TEXT,
+    confirmed_at        TEXT,
+    source              TEXT,
+    version             TEXT,
+    effective_from      TEXT,
+    status              TEXT NOT NULL DEFAULT 'active',
+    created_at          TEXT,
+    updated_at          TEXT
+);
+
+-- 成本公式占位（第 7 批求值；本批 review_status='draft'，不参与任何计算）
+CREATE TABLE IF NOT EXISTS kb_packaging_cost_formula (
+    formula_code        TEXT PRIMARY KEY,
+    cost_category       TEXT,
+    process_code        TEXT,
+    rate_code           TEXT,
+    expression          TEXT,
+    minimum_charge      REAL,                          -- 最低收费（元）；0 = 不设门槛
+    quantity_basis      TEXT,
+    amortization_basis  TEXT,
+    loss_scope          TEXT,
+    rounding            TEXT,
+    source_ref          TEXT,
+    formula_version     TEXT,
+    review_status       TEXT NOT NULL DEFAULT 'draft'
+                        CHECK (review_status IN ('draft', 'reviewed', 'retired')),
+    industry            TEXT NOT NULL DEFAULT 'packaging',
+    source_type         TEXT NOT NULL DEFAULT 'unknown'
+                        CHECK (source_type IN ('demo', 'workbook', 'dwg_confirmed', 'unknown')),
+    source_sha256       TEXT,
+    parser_version      TEXT,
+    confirmed_by        TEXT,
+    confirmed_at        TEXT,
+    source              TEXT,
+    version             TEXT,
+    effective_from      TEXT,
+    status              TEXT NOT NULL DEFAULT 'active',
+    created_at          TEXT,
+    updated_at          TEXT
+);
+
+-- 物流规则
+CREATE TABLE IF NOT EXISTS kb_packaging_logistics_rule (
+    rule_code           TEXT PRIMARY KEY,
+    units_per_carton    INTEGER,
+    carton_size         TEXT,
+    pallet_qty          INTEGER,
+    units_per_pallet    INTEGER,
+    shipping_mode       TEXT,
+    min_freight         REAL,
+    -- 包装第 7 批新增：托盘/整车单托运费（空 = 该分支无效，运输只走最低运费）。
+    pallet_freight      REAL,
+    loading_rate        TEXT,
+    quantity_tier       TEXT,
+    refund_condition    TEXT,
+    note                TEXT,
+    industry            TEXT NOT NULL DEFAULT 'packaging',
+    source_type         TEXT NOT NULL DEFAULT 'unknown'
+                        CHECK (source_type IN ('demo', 'workbook', 'dwg_confirmed', 'unknown')),
+    source_ref          TEXT,
+    source_sha256       TEXT,
+    parser_version      TEXT,
+    confirmed_by        TEXT,
+    confirmed_at        TEXT,
+    source              TEXT,
+    version             TEXT,
+    effective_from      TEXT,
+    status              TEXT NOT NULL DEFAULT 'active',
+    created_at          TEXT,
+    updated_at          TEXT
+);
+
+-- 盒型匹配权重（第 4 批五维匹配的权重与硬门槛；dimension 取值闭集）
+CREATE TABLE IF NOT EXISTS kb_packaging_match_weight (
+    dimension           TEXT PRIMARY KEY
+                        CHECK (dimension IN ('size_range', 'fit_clearance', 'face_paper_gsm',
+                                             'closure_type', 'v_groove')),
+    weight              REAL,
+    hard_gate           INTEGER,                       -- 1 = 硬门槛（不满足直接淘汰）
+    rule_expr           TEXT,
+    industry            TEXT NOT NULL DEFAULT 'packaging',
+    source_type         TEXT NOT NULL DEFAULT 'unknown'
+                        CHECK (source_type IN ('demo', 'workbook', 'dwg_confirmed', 'unknown')),
+    source_ref          TEXT,
+    source_sha256       TEXT,
+    parser_version      TEXT,
+    confirmed_by        TEXT,
+    confirmed_at        TEXT,
+    source              TEXT,
+    version             TEXT,
+    effective_from      TEXT,
+    status              TEXT NOT NULL DEFAULT 'active',
+    created_at          TEXT,
+    updated_at          TEXT
+);
+
+-- 包材明细（包装第 7 批，0903「包装运输」Sheet 的 11 行）：逐条单件包装成本。
+-- 单件成本 = kb_packaging_cost_formula 里 PKG-P-* 的表达式结果（表达式内已含 ÷ 装数）。
+CREATE TABLE IF NOT EXISTS kb_packaging_cost_content (
+    content_code     TEXT PRIMARY KEY,
+    name             TEXT NOT NULL,
+    category         TEXT,                 -- 纸箱/平卡/隔卡/胶袋/护角/卡板/标签…
+    material_spec    TEXT,
+    length_mm        REAL,
+    width_mm         REAL,
+    height_mm        REAL,
+    gsm              REAL,
+    usage_qty        REAL,                 -- 用量
+    material_price   REAL,                 -- 材料单价
+    units_per_pack   REAL,                 -- 装数
+    formula_code     TEXT,                 -- FORMULA_CATALOG 的 PKG-P-*
+    industry         TEXT NOT NULL DEFAULT 'packaging',
+    source_type         TEXT NOT NULL DEFAULT 'unknown'
+                        CHECK (source_type IN ('demo', 'workbook', 'dwg_confirmed', 'unknown')),
+    source_ref          TEXT,
+    source_sha256       TEXT,
+    parser_version      TEXT,
+    confirmed_by        TEXT,
+    confirmed_at        TEXT,
+    source           TEXT, version TEXT, effective_from TEXT,
+    status           TEXT NOT NULL DEFAULT 'active',
+    note             TEXT, created_at TEXT, updated_at TEXT
+);
+
+-- 工装/刀模规则（包装第 7 批）：寿命、承诺量、达量返还；mode 是五种分摊方式闭集。
+CREATE TABLE IF NOT EXISTS kb_packaging_tooling_rule (
+    tooling_code     TEXT PRIMARY KEY,
+    name             TEXT NOT NULL,
+    process_code     TEXT,                 -- 烫金/丝印/击凹凸/模切/装配线
+    mode             TEXT NOT NULL CHECK (mode IN (
+                         'one_off', 'lifetime', 'committed', 'refund', 'customer_supplied')),
+    tooling_cost     REAL,
+    tooling_lifetime REAL,
+    refund_threshold REAL,
+    refundable       INTEGER NOT NULL DEFAULT 0 CHECK (refundable IN (0, 1)),
+    industry         TEXT NOT NULL DEFAULT 'packaging',
+    source_type         TEXT NOT NULL DEFAULT 'unknown'
+                        CHECK (source_type IN ('demo', 'workbook', 'dwg_confirmed', 'unknown')),
+    source_ref          TEXT,
+    source_sha256       TEXT,
+    parser_version      TEXT,
+    confirmed_by        TEXT,
+    confirmed_at        TEXT,
+    source           TEXT, version TEXT, effective_from TEXT,
+    status           TEXT NOT NULL DEFAULT 'active',
+    note             TEXT, created_at TEXT, updated_at TEXT
+);
+
+-- 包装成本测算结果（包装第 7 批）：一个 (项目, 需求单, 场景) 一条当前值。
+-- 重算先删该 estimate 的明细行再重建；estimate 行按唯一键 upsert。
+CREATE TABLE IF NOT EXISTS wip_packaging_cost_estimate (
+    estimate_id      TEXT PRIMARY KEY,          -- pkgcost:<project>:<requirement>:<scenario>
+    project_id       TEXT NOT NULL,
+    requirement_no   TEXT NOT NULL DEFAULT '',
+    scenario_code    TEXT NOT NULL DEFAULT 'default',
+    industry         TEXT NOT NULL DEFAULT 'packaging',
+    engine_version   TEXT NOT NULL,
+    cost_profile     TEXT NOT NULL,             -- packaging_v1
+    quote_quantity   REAL,
+    currency         TEXT NOT NULL DEFAULT 'CNY',
+    tax_rate         REAL,
+    loss_base_scope  TEXT NOT NULL DEFAULT 'material_process_and_labor',
+    quantity_tier    TEXT,
+    trial_or_mass_production TEXT,
+    included_components TEXT,
+    material_total   REAL NOT NULL DEFAULT 0,
+    process_total    REAL NOT NULL DEFAULT 0,
+    labor_total      REAL NOT NULL DEFAULT 0,
+    tooling_total    REAL NOT NULL DEFAULT 0,
+    packaging_total  REAL NOT NULL DEFAULT 0,
+    freight_total    REAL NOT NULL DEFAULT 0,
+    other_total      REAL NOT NULL DEFAULT 0,
+    subtotal         REAL NOT NULL DEFAULT 0,   -- 含损耗的部件行合计
+    loss_amount      REAL NOT NULL DEFAULT 0,
+    total_cost       REAL NOT NULL DEFAULT 0,
+    has_gaps         INTEGER NOT NULL DEFAULT 0 CHECK (has_gaps IN (0, 1)),
+    gaps_json        TEXT,
+    assumptions_json TEXT,
+    -- 算完那一份「包材绑定」的账（Spec packaging-cost-content-binding-replay.md §C1）。
+    content_binding_json TEXT,
+    -- 谁算的（Spec packaging-cost-finance-access.md §2.3）：财务可见性判定的依据也是这张表。
+    computed_by      TEXT,
+    computed_by_role TEXT,
+    -- 算的那一刻照的输入版本（Spec packaging-cost-input-version-pinning.md §2.1）：
+    -- {"route_version", "engine_version", "bom_hash", "bom_item_total"}。
+    -- 「算时记下」而不是「读时现取」—— 路线重确认 / BOM 重建之后，旧成本单必须读得出
+    -- 它当时照的是哪一版，并且能报出"输入已经变了"。
+    source_versions_json TEXT,
+    computed_at      TEXT,
+    created_at       TEXT, updated_at TEXT,
+    UNIQUE (project_id, requirement_no, scenario_code)
+);
+
+-- 成本明细行（包装第 7 批）：一行 = (部件 × 成本类别) 或项目级行（部件为空）。
+CREATE TABLE IF NOT EXISTS wip_packaging_cost_item (
+    item_id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    estimate_id      TEXT NOT NULL REFERENCES wip_packaging_cost_estimate(estimate_id) ON DELETE CASCADE,
+    seq              INTEGER NOT NULL,
+    part_code        TEXT,                      -- 项目级行为空
+    part_name        TEXT,
+    cost_category    TEXT NOT NULL,             -- COST_CATEGORIES / PROJECT_COST_CATEGORIES
+    formula_code     TEXT,
+    formula_version  TEXT,
+    content_code     TEXT,                      -- 包材行
+    tooling_code     TEXT,                      -- 工装行
+    rate_code        TEXT,
+    quantity_basis   TEXT,                      -- 按单件/按批/按寿命/按承诺量
+    quantity         REAL, unit TEXT,
+    unit_price       REAL,
+    amount           REAL NOT NULL DEFAULT 0,   -- 未计损耗
+    min_charge_applied INTEGER NOT NULL DEFAULT 0 CHECK (min_charge_applied IN (0, 1)),
+    loss_rate        REAL,
+    amount_with_loss REAL NOT NULL DEFAULT 0,
+    expression       TEXT,                      -- 求值用的表达式（可解释）
+    inputs_json      TEXT,                      -- 输入变量快照
+    -- 这一行用的是哪几个默认值（Spec packaging-cost-assumption-disclosure.md §C1）：
+    -- `compute_line()` 给的那一份逐字落库，读侧逐字回放。
+    assumptions_json TEXT,
+    source_ref       TEXT,                      -- 0903 单元格 / 工序 step_no / 材料码
+    source           TEXT NOT NULL DEFAULT 'kb' CHECK (source IN ('kb', 'formula', 'human')),
+    note             TEXT,
+    UNIQUE (estimate_id, seq)
+);
+CREATE INDEX IF NOT EXISTS ix_packaging_cost_item ON wip_packaging_cost_item(estimate_id, cost_category);
 
 
 -- =========================================================================
@@ -424,10 +797,10 @@ CREATE TABLE IF NOT EXISTS src_requirement (
     project_id          TEXT NOT NULL REFERENCES src_project(project_id) ON DELETE CASCADE,
     title               TEXT,
     -- 需求单选用的行业模板。决定 Section C 有哪些字段,也决定后续各阶段
-    -- 该到知识库的哪一套物料/工序/费率里去找。flexible 是已下线的历史模板,
-    -- 仅为兼容早期草稿保留。
+    -- 该到知识库的哪一套物料/工序/费率里去找。清单的唯一事实源是仓库根的
+    -- cpq_industries.py；flexible 是已下线的历史模板,仅为兼容早期草稿保留。
     industry            TEXT NOT NULL DEFAULT 'semiconductor'
-                        CHECK (industry IN ('semiconductor', 'battery', 'appliance', 'flexible')),
+                        CHECK (industry IN ('semiconductor', 'battery', 'appliance', 'packaging', 'flexible')),
     status              TEXT NOT NULL DEFAULT 'draft' CHECK (status IN (
                             'draft', 'pending_confirmation', 'pending_review',
                             'approved', 'rejected')),
@@ -801,6 +1174,156 @@ CREATE TABLE IF NOT EXISTS wip_stage_state (
 );
 
 
+-- 包装盒型匹配结果(包装第 4 批):候选、分项分、淘汰原因与人工确认。
+-- 重新匹配只更新候选与输入快照,不得覆盖 confirmed_* —— 人工确认优先于算法。
+CREATE TABLE IF NOT EXISTS wip_packaging_box_match (
+    project_id          TEXT NOT NULL,
+    requirement_no      TEXT NOT NULL DEFAULT '',
+    industry            TEXT NOT NULL DEFAULT 'packaging',
+    engine_version      TEXT NOT NULL,
+    matched_at          TEXT NOT NULL,
+    inputs_json         TEXT,   -- 匹配时 2.1 七个键的取值快照,用于 stale 判定
+    candidates_json     TEXT,   -- 全部候选(含分项分与淘汰原因)
+    missing_inputs_json TEXT,
+    suggested_box_type  TEXT,
+    decision            TEXT NOT NULL DEFAULT 'pending'
+                        CHECK (decision IN ('pending','confirmed','returned','new_tooling')),
+    confirmed_box_type  TEXT,
+    confirmed_by        TEXT,
+    confirmed_at        TEXT,
+    note                TEXT,
+    updated_at          TEXT,
+    PRIMARY KEY (project_id, requirement_no)
+);
+
+-- 盒型匹配明细审计:只增不改(仓库层不提供 UPDATE/DELETE)
+CREATE TABLE IF NOT EXISTS wip_packaging_box_match_audit (
+    audit_id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id     TEXT NOT NULL,
+    requirement_no TEXT NOT NULL DEFAULT '',
+    action         TEXT NOT NULL,   -- matched / confirmed / switched / returned / new_tooling
+    box_type_code  TEXT,
+    actor          TEXT,
+    at             TEXT NOT NULL,
+    detail_json    TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_box_match_audit ON wip_packaging_box_match_audit(project_id, requirement_no, audit_id);
+
+
+-- 包装参数化展开结果(包装第 5 批):确认盒型后的部件尺寸与七类 BOM。
+-- 重算按 (project_id, requirement_no) 整体替换;locked = 1 的行原样保留,不参与替换。
+CREATE TABLE IF NOT EXISTS wip_packaging_bom_item (
+    project_id      TEXT NOT NULL,
+    requirement_no  TEXT NOT NULL DEFAULT '',
+    industry        TEXT NOT NULL DEFAULT 'packaging',
+    engine_version  TEXT NOT NULL,
+    generated_at    TEXT NOT NULL,
+    bom_category    TEXT NOT NULL CHECK (bom_category IN (
+                        'finished', 'box_part', 'material', 'process',
+                        'packaging', 'tooling', 'optional_part')),
+    item_key        TEXT NOT NULL,
+    item_name       TEXT,
+    -- 这一行属于哪个盒型（Spec `packaging-bom-box-type-provenance.md` §2.1）：
+    -- 换盒型重算后，上一版盒型留下来的锁定行不许静默冒充新盒型的部件。
+    box_type_code   TEXT,
+    -- 溯源（盒型 / 需求 / 知识库表名）：Spec §2.5 要求每行都带。
+    source          TEXT,
+    part_code       TEXT,
+    component       TEXT,
+    material        TEXT,
+    -- 不带外键:material_code 的事实源是 PG 知识库(HTTP 快照只读),本地 SQLite 的
+    -- kb_material 只是历史种子副本;加外键会把"快照里解析到的材料码"误判成违约。
+    material_code   TEXT,
+    quantity        REAL,
+    unit            TEXT,
+    size_length_expr TEXT,
+    size_width_expr  TEXT,
+    size_height_expr TEXT,
+    length_mm       REAL,
+    width_mm        REAL,
+    height_mm       REAL,
+    size_source_json TEXT,
+    status          TEXT NOT NULL DEFAULT 'computed' CHECK (status IN (
+                        'computed', 'needs_input', 'locked')),
+    missing_variables TEXT,
+    is_optional     INTEGER NOT NULL DEFAULT 0 CHECK (is_optional IN (0, 1)),
+    locked          INTEGER NOT NULL DEFAULT 0 CHECK (locked IN (0, 1)),
+    locked_by       TEXT,
+    locked_at       TEXT,
+    note            TEXT,
+    updated_at      TEXT,
+    PRIMARY KEY (project_id, requirement_no, bom_category, item_key)
+);
+CREATE INDEX IF NOT EXISTS ix_packaging_bom_status ON wip_packaging_bom_item(project_id, requirement_no, status);
+
+-- 包装工艺路线与标准工时(包装第 6 批):一条需求一张路线,同一
+-- (project_id, requirement_no) 整体替换;工序行先删后建,不保留历史。
+-- 位次与顺序由服务层 packaging_route.PROCESS_CATALOG 定义(kb 的 seq 只是里程碑分组)。
+CREATE TABLE IF NOT EXISTS wip_packaging_process_route (
+    project_id        TEXT NOT NULL,
+    requirement_no    TEXT NOT NULL DEFAULT '',
+    industry          TEXT NOT NULL DEFAULT 'packaging',
+    engine_version    TEXT NOT NULL,
+    generated_at      TEXT NOT NULL,
+    box_type_code     TEXT,
+    total_seconds     REAL,
+    batch_seconds     REAL,
+    has_incomplete_time INTEGER NOT NULL DEFAULT 0 CHECK (has_incomplete_time IN (0, 1)),
+    status            TEXT NOT NULL DEFAULT 'draft'
+                      CHECK (status IN ('draft', 'confirmed')),
+    confirmed_by      TEXT,
+    confirmed_at      TEXT,
+    stale             INTEGER NOT NULL DEFAULT 0 CHECK (stale IN (0, 1)),
+    stale_reasons     TEXT,          -- JSON 数组
+    steps_fingerprint TEXT,          -- 工序序列指纹
+    surface_json      TEXT,          -- 判定用到的需求表面字段快照
+    quote_quantity    REAL,
+    source_versions_json TEXT,       -- JSON 对象:排产那一刻照的那一版 BOM(版本/指纹/行数/引擎/盒型)
+    updated_at        TEXT,
+    PRIMARY KEY (project_id, requirement_no)
+);
+
+CREATE TABLE IF NOT EXISTS wip_packaging_process_route_step (
+    project_id     TEXT NOT NULL,
+    requirement_no TEXT NOT NULL DEFAULT '',
+    step_no        INTEGER NOT NULL,
+    step_name      TEXT NOT NULL,
+    rank           INTEGER,
+    workstation    TEXT,
+    work_content   TEXT,
+    standard_seconds REAL,
+    needs_standard_time INTEGER NOT NULL DEFAULT 0 CHECK (needs_standard_time IN (0, 1)),
+    automation     TEXT,
+    control_point  TEXT,
+    parallel_ok    INTEGER NOT NULL DEFAULT 0 CHECK (parallel_ok IN (0, 1)),
+    depends_on     INTEGER,
+    source         TEXT,
+    requirement_field TEXT,
+    note           TEXT,
+    PRIMARY KEY (project_id, requirement_no, step_no)
+);
+
+-- 版本快照:只增不改(仓库层不提供 UPDATE/DELETE)
+CREATE TABLE IF NOT EXISTS wip_packaging_process_route_version (
+    version_id     INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id     TEXT NOT NULL,
+    requirement_no TEXT NOT NULL DEFAULT '',
+    version        INTEGER NOT NULL,
+    confirmed_by   TEXT,
+    confirmed_at   TEXT NOT NULL,
+    box_type_code  TEXT,
+    steps_fingerprint TEXT,
+    surface_json   TEXT,
+    quote_quantity REAL,
+    total_seconds  REAL,
+    has_incomplete_time INTEGER NOT NULL DEFAULT 0,
+    steps_json     TEXT NOT NULL,
+    source_versions_json TEXT,       -- JSON 对象:这一版冻结时照的那一版 BOM(逐字等于主表那一份)
+    UNIQUE (project_id, requirement_no, version)
+);
+CREATE INDEX IF NOT EXISTS ix_packaging_route_status ON wip_packaging_process_route(project_id, requirement_no, status);
+
+
 -- =========================================================================
 -- L3 · 评估结果(冻结、可分发)
 -- =========================================================================
@@ -1030,3 +1553,39 @@ CREATE TABLE IF NOT EXISTS ops_kb_change_log (
     at              TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ix_kb_change ON ops_kb_change_log(kb_table, kb_id, at);
+
+-- ==========================================================================
+-- 包装成本回传报价（包装第 8 批，Spec docs/specs/packaging-quote-close-loop.md §3.1）
+-- 只追加：没有 updated_at，没有 UPDATE 路径。幂等由
+-- UNIQUE (project_id, requirement_no, scenario_code, package_fingerprint) 裁决 ——
+-- 同一个包重复发送命中唯一约束 → 复用已有行（already_sent=True），不新增行、不再建报价任务；
+-- 成本重算导致 package_fingerprint 变了 → 新行 version_no + 1，旧行逐字不动。
+-- ==========================================================================
+CREATE TABLE IF NOT EXISTS wip_packaging_handoff (
+    handoff_no          TEXT PRIMARY KEY,      -- pkghandoff:<project>:<requirement>:<scenario>:<version_no>
+    project_id          TEXT NOT NULL,
+    requirement_no      TEXT NOT NULL DEFAULT '',
+    scenario_code       TEXT NOT NULL DEFAULT 'default',
+    version_no          INTEGER NOT NULL DEFAULT 1,
+    industry            TEXT NOT NULL DEFAULT 'packaging',
+    engine_version      TEXT NOT NULL,
+    handoff_version     TEXT NOT NULL,
+    handoff_kind        TEXT NOT NULL,          -- packaging_cost_to_quote
+    cost_profile        TEXT NOT NULL,          -- packaging_v1
+    pricing_profile     TEXT NOT NULL,          -- packaging_margin_v1
+    cost_result_version TEXT,
+    package_fingerprint TEXT NOT NULL,
+    package_json        TEXT,
+    has_gaps            INTEGER NOT NULL DEFAULT 0 CHECK (has_gaps IN (0, 1)),
+    gap_codes_json      TEXT,
+    gap_waiver_json     TEXT,
+    target_quote_session_id TEXT NOT NULL DEFAULT '',
+    target_task_id      TEXT NOT NULL DEFAULT '',
+    target_business_case_id TEXT NOT NULL DEFAULT '',
+    sent_by             TEXT NOT NULL DEFAULT '',
+    sent_at             TEXT,
+    created_at          TEXT,
+    UNIQUE (project_id, requirement_no, scenario_code, package_fingerprint)
+);
+CREATE INDEX IF NOT EXISTS ix_packaging_handoff_project
+    ON wip_packaging_handoff(project_id, requirement_no, version_no);

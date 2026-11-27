@@ -13,13 +13,16 @@
     standard_part: "标准件/外购", heat_treat: "热处理",
     surface: "表面处理", welding: "焊接", assembly: "装配", inspection: "检验",
     tooling: "工装摊销", logistics: "物流包装", overhead: "管理费", profit: "利润", other: "其他",
+    print: "印刷", print_uv: "UV印刷", lamination: "覆膜", die_cutting: "模切",
+    v_groove: "V槽", hot_stamp_flat: "烫金", glue: "胶水", mounting: "裱贴",
+    packaging: "包装费", freight: "运输费",
   };
   const CATS = Object.keys(CAT_LABEL);
   let active = null;
 
   const esc = value => String(value ?? "").replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
   const attr = value => esc(value).replace(/"/g, "&quot;");
-  const money = value => value == null ? "—" : Number(value).toLocaleString("zh-CN", { maximumFractionDigits: 2 });
+  const money = value => value == null ? "—" : Number(value).toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
   const confClass = value => value >= 0.75 ? "" : value >= 0.5 ? "mid" : "lo";
 
@@ -35,6 +38,42 @@
     return data;
   }
 
+  // 单件工艺/成本结论的版本披露（Spec `packaging-parts-conclusion-version-readback.md` §2.3）：
+  // `stale` 为真 → "这份结论是上一版零件算的（%s），请重新跑一次"；
+  // `stale_reason == "parts_unknown"` → "无法判断这份结论对应哪一版零件"（比较不了 ≠ 过期）。
+  function conclusionVersionNote(data) {
+    const payload = data || {};
+    if (payload.stale === true) {
+      if (payload.source?.cost_scope === "canonical_ledger") {
+        return "整单公式成本依据已变化，请刷新整单成本，单件明细会同步更新。";
+      }
+      return `这份结论是上一版零件算的（${payload.stale_reason || "parts_reparsed"}），请重新跑一次。`;
+    }
+    if (payload.stale_reason === "parts_unknown") {
+      return "无法判断这份结论对应哪一版零件。";
+    }
+    return "";
+  }
+
+  // 业务部件身份那一行（Spec `packaging-part-conclusion-business-identity-in-panel.md` §C2）：
+  // 节点只在这一处构造；空文案一个节点都不渲染（既有正文逐字不变）。level 落成 data 属性。
+  function businessIdentityRow(state) {
+    const note = state.businessNote || {};
+    if (!note.text) return "";
+    return `<div class="inline-warn" data-inline-business-note="${attr(note.level || "")}">`
+      + `${esc(note.text)}</div>`;
+  }
+
+  // 业务部件结论的口径那一行（Spec `packaging-business-part-conclusion-basis-in-panel.md` §C2）：
+  // 与上面那条同形 —— 节点只在这一处构造，空文案一个节点都不渲染（几何零件那条路因此
+  // 一句话都不多说）。level 落成 data 属性。
+  function businessBasisRow(state) {
+    const note = state.basisNote || {};
+    if (!note.text) return "";
+    return `<div class="inline-warn" data-inline-basis-note="${attr(note.level || "")}">`
+      + `${esc(note.text)}</div>`;
+  }
+
   function open(mode, context) {
     if (!context?.host || !context.projectId || !context.part) return;
     restoreExpertPanel(active);
@@ -46,6 +85,9 @@
       validation: null,
       analysis: null,
       summary: null,
+      versionNote: "",
+      businessNote: null,
+      basisNote: null,
       editing: false,
       busy: false,
       root: null,
@@ -100,33 +142,55 @@
   // 与 plan/analysis 分开取 —— 人工改了工艺路线，依据不该跟着变。
   const lookupPath = mode => (mode === "process" ? "process-lookup" : "cost-lookup");
 
+  // 数据源基址：默认是技术侧 `/parts/{part_id}`；图纸零件（包装零件第 3 层）在
+  // 技术 IR 里没有位置，由调用方传 `endpointBase` 指向
+  // `/requirement/packaging-parts/{part_code}`，渲染与任务轮询完全复用本组件。
+  function endpointBase(state) {
+    const custom = state.context?.endpointBase;
+    if (typeof custom === "function") return custom();
+    return `/api/projects/${encodeURIComponent(state.context.projectId)}` +
+      `/parts/${encodeURIComponent(state.context.part.part_id)}`;
+  }
+
   async function loadLibrary(state) {
     try {
       const report = await jsonFetch(
-        `/api/projects/${encodeURIComponent(state.context.projectId)}/parts/${encodeURIComponent(state.context.part.part_id)}/${lookupPath(state.mode)}`);
+        `${endpointBase(state)}/${lookupPath(state.mode)}`);
       if (active === state) state.library = report && Object.keys(report).length ? report : null;
     } catch { /* 没有依据不影响看结果 */ }
   }
 
   async function load(state) {
     try {
-      const url = `/api/projects/${encodeURIComponent(state.context.projectId)}/parts/${encodeURIComponent(state.context.part.part_id)}/${state.mode}`;
+      const url = `${endpointBase(state)}/${state.mode}`;
       const [data] = await Promise.all([jsonFetch(url), loadLibrary(state)]);
       if (active !== state) return;
+      // 结论的零件版本披露（Spec `packaging-parts-conclusion-version-readback.md` §2.3）：
+      // 读回体带 `parts_id` / `stale` / `stale_reason`。零件重解析之后再打开这一格，
+      // 必须说清"这份结论是上一版零件算的"，不许照旧显示成当前结果。
+      state.versionNote = conclusionVersionNote(data);
+      // 业务部件清单漂移（Spec `packaging-part-conclusion-business-identity.md` §C3 的读回四键）：
+      // 状态行留给零件版本那句，这句进正文（两句话不互相顶掉）。
+      if (!window.PackagingConclusionNotes) throw new Error("页面说明组件未就绪，请刷新后重试");
+      state.businessNote = window.PackagingConclusionNotes.businessIdentity(data);
+      // 结论口径（Spec `packaging-business-part-conclusion-basis-in-panel.md` §C2）：按哪套尺寸算的。
+      state.basisNote = window.PackagingConclusionNotes.basis(data);
       if (state.mode === "process") {
         state.plan = data.plan;
         state.validation = data.validation;
         state.coverage = data.coverage;      // 已有工艺 / 缺失工艺，由后端本地比对得出
+        state.sections = data.sections || [];
       } else {
+        state.costScope = data.source?.cost_scope || "";
         state.analysis = data.analysis;
         state.summary = data.summary;
         const quantity = state.root.querySelector("[data-inline-quantity]");
         if (quantity && state.analysis?.quantity) quantity.value = state.analysis.quantity;
       }
       render(state);
-      setStatus(state, state.mode === "process"
+      setStatus(state, state.versionNote || (state.mode === "process"
         ? (state.plan ? "已加载工艺路线。可编辑或重新生成。" : "尚未生成工艺路线。")
-        : (state.analysis ? "已加载成本测算。可编辑或重新生成。" : "尚未生成成本测算。"));
+        : (state.analysis ? "已加载成本测算。可编辑或重新生成。" : "尚未生成成本测算。")));
     } catch (error) {
       if (active !== state) return;
       state.root.querySelector("[data-inline-body]").innerHTML = `<div class="inline-empty error">读取失败：${esc(error.message)}</div>`;
@@ -161,9 +225,15 @@
       generate.removeAttribute("aria-busy");
       generate.textContent = label;
     }
-    edit.hidden = !data || state.editing;
+    const ledgerCost = state.mode === "cost" && state.costScope === "canonical_ledger";
+    if (ledgerCost) {
+      generate.title = "刷新整单公式账，并更新本件成本；报价批量以需求单为准";
+      const quantity = root.querySelector("[data-inline-quantity]");
+      if (quantity) quantity.disabled = true;
+    }
+    edit.hidden = !data || state.editing || ledgerCost;
     edit.disabled = state.busy || !data;
-    save.hidden = !state.editing;
+    save.hidden = !state.editing || ledgerCost;
     save.disabled = state.busy;
   }
 
@@ -180,8 +250,17 @@
     renderControls(state);
     const title = state.mode === "process" ? "工艺推荐" : "成本测算";
     setStatus(state, `${title}生成中…`, true);
+    const runId = `inline:${state.context.projectId}:${state.context.part.part_id}:${Date.now()}`;
+    state.taskRunId = runId;
+    const notify = detail => {
+      const payload = {taskId: runId, runId, label: title,
+        prompt: `请为${state.context.part.name || state.context.part.part_id}生成${title}。`, ...detail};
+      window.dispatchEvent(new CustomEvent('agent:task-progress', {detail: payload}));
+      window.TechBoardRuntime?.publish?.(payload.status === 'failed' ? 'task-failed' : 'task-progress', 'board-task', payload);
+    };
+    notify({status: 'queued', progress: '正在提交任务'});
     try {
-      let url = `/api/projects/${encodeURIComponent(state.context.projectId)}/parts/${encodeURIComponent(state.context.part.part_id)}/${state.mode}`;
+      let url = `${endpointBase(state)}/${state.mode}`;
       if (state.mode === "cost") {
         const quantity = Math.max(1, parseInt(state.root.querySelector("[data-inline-quantity]").value, 10) || 1);
         url += `?quantity=${quantity}`;
@@ -194,16 +273,25 @@
         state.plan = result.plan;
         state.validation = result.validation;
         state.coverage = result.coverage;
+        state.sections = result.sections || [];
       } else {
+        state.costScope = result.source?.cost_scope || state.costScope || "";
         state.analysis = result.analysis;
         state.summary = result.summary;
         if (state.summary?.quantity) state.root.querySelector("[data-inline-quantity]").value = state.summary.quantity;
+      }
+      // 生成完**立刻**就有这一行：结果就是任务返回值，不重新读一次（Spec §C2）。
+      if (!window.PackagingConclusionNotes) throw new Error("页面说明组件未就绪，请刷新后重试");
+      state.basisNote = window.PackagingConclusionNotes.basis(result);
+      if (state.mode === "process" && result.process_scope === "business_part/1") {
+        state.businessNote = window.PackagingConclusionNotes.businessIdentity(result);
       }
       state.editing = false;
       render(state);
       setStatus(state, `${title}已完成`, false);
     } catch (error) {
       if (active === state) setStatus(state, `${title}失败：${error.message}`, false, true);
+      notify({status: 'failed', error: error.message, progress: `${title}失败`});
     } finally {
       state.busy = false;
       if (active === state) renderControls(state);
@@ -216,7 +304,7 @@
       await sleep(1200);
       const task = await jsonFetch(`/api/projects/${encodeURIComponent(state.context.projectId)}/tasks/${encodeURIComponent(taskId)}`);
       // 把知识库检索的每一步同时播给 Agent 对话框，处理过程要在对话里看得见。
-      const taskDetail = { label: title, taskId, status: task.status,
+      const taskDetail = { label: title, taskId: state.taskRunId || taskId, status: task.status,
                 progress: task.progress || "",
                 log: Array.isArray(task.progress_log) ? task.progress_log : [],
                 // 过程事件序列（model/tool/progress）：有就以它为准，无则退回 log。
@@ -255,6 +343,7 @@
         state.plan = data.plan;
         state.validation = data.validation;
         state.coverage = data.coverage;
+        state.sections = data.sections || [];
       } else {
         state.analysis = data.analysis;
         state.summary = data.summary;
@@ -328,8 +417,9 @@
   function renderProcess(state) {
     const body = state.root.querySelector("[data-inline-body]");
     const plan = state.plan;
+    const identity = businessIdentityRow(state);
     if (!plan) {
-      body.innerHTML = `<div class="inline-empty">尚未生成工艺推荐。点击上方“生成工艺推荐”，AI 将依据当前零件的特征、材料、尺寸编制结构化加工工艺路线。</div>`;
+      body.innerHTML = identity + `<div class="inline-empty">尚未生成工艺推荐。点击上方“生成工艺推荐”，AI 将依据当前零件的特征、材料、尺寸编制结构化加工工艺路线。</div>`;
       return;
     }
     // 自上而下，每一段各占满整行：
@@ -338,10 +428,16 @@
     // 多行工序表），塞进等宽栏里总有一栏被挤扁。工艺流程图已删 —— 和工序明细
     // 是同一份顺序信息。
     const validation = state.validation || {};
-    let html = `<div class="inline-process-stack">`;
+    let html = identity + businessBasisRow(state)
+      + `<div class="inline-process-stack">`;
 
     html += `<section class="inline-card"><div class="inline-card-title">工序明细</div><div class="inline-steps">`;
-    (plan.steps || []).forEach((step, index) => { html += processStep(step, index, state.editing); });
+    const processContext = {
+      packaging: plan.part_class === 'packaging' || String(plan.sop_version || '').startsWith('packaging-')
+        || !!state.coverage?.process_origin?.includes('packaging') || !!state.coverage?.sections,
+      coverage: state.coverage, sections: state.sections || state.sectionResults || [],
+    };
+    (plan.steps || []).forEach((step, index) => { html += processStep(step, index, state.editing, processContext); });
     html += `</div></section>`;
 
     html += `<section class="inline-card"><div class="inline-card-title">工艺方案</div>`;
@@ -373,33 +469,47 @@
   // 不是模型自己宣布的 —— 模型只说"这道用的是库内哪一条"，编号对不上就算缺失。
   function processCoverageCard(coverage) {
     if (!coverage || !coverage.summary) return "";
+    const references = coverage.reference_routes || [];
+    let referenceHtml = '';
+    if (references.length) {
+      referenceHtml = `<details class="inline-row"><summary>相似件工艺借鉴 · ${references.length} 个参考</summary>${references.map(ref => processRecommendationHtml({kind:'reference',references:[ref],reason:'按本件要求调整；不继承参考工时与价格'})).join('')}</details>`;
+    }
     const { reused = [], missing = [] } = coverage;
     const row = (item, kind) =>
       `<div class="inline-cov-row ${kind}"><span class="inline-cov-no">${esc(item.step_no)}</span>`
       + `<span class="inline-cov-name">${esc(item.name || "")}</span>`
       + (kind === "reused"
           ? `<span class="inline-cov-code">${esc(item.step_code)}</span>`
-          : `<span class="inline-cov-code new">需新建</span>`)
+          : `<span class="inline-cov-code new">待审核</span>`)
       + `</div>`;
     let html = `<section class="inline-card"><div class="inline-card-title">工艺库覆盖</div>`;
     html += `<div class="inline-totals">`
       + `<span><strong>${reused.length}</strong>库内已有</span>`
-      + `<span><strong>${missing.length}</strong>缺失待建</span></div>`;
+      + `<span><strong>${missing.length}</strong>建议待审核</span></div>`;
     html += reused.length
       ? reused.map(item => row(item, "reused")).join("")
       : `<div class="inline-hint">没有可沿用的库内工序。</div>`;
     if (missing.length) {
-      html += `<div class="inline-cov-split">以下工序库内没有，需新建工艺文件：</div>`;
+      html += `<div class="inline-cov-split">以下是本件推荐工序，请结合参考件与本件要求使用：</div>`;
       html += missing.map(item => row(item, "missing")).join("");
     }
-    return html + `</section>`;
+    return referenceHtml + html + `</section>`;
   }
 
-  function processStep(step, index, editing) {
+  function processRecommendation(step, context = {}) {
+    return window.PackagingProcessPresentation.resolve(step, context);
+  }
+
+  function processRecommendationHtml(item) {
+    return window.PackagingProcessPresentation.render(item);
+  }
+
+  function processStep(step, index, editing, context = {}) {
     const confidence = Number(step.confidence || 0);
+    const recommendation = processRecommendation(step, context);
     if (editing) {
       const options = TYPES.map(type => `<option value="${type}" ${type === step.type ? "selected" : ""}>${TYPE_LABEL[type]}</option>`).join("");
-      return `<div class="inline-step ${confClass(confidence)}" id="inline-step-${attr(step.step_no)}" data-inline-step data-i="${index}"><div class="inline-sno">${esc(step.step_no)}</div><div class="inline-sbody"><div class="inline-edit-grid">` +
+      return `<div class="inline-step ${confClass(confidence)}" id="inline-step-${attr(step.step_no)}" data-inline-step data-i="${index}"><div class="inline-sno">${esc(step.display_no ?? (index+1))}</div><div class="inline-sbody"><div class="inline-edit-grid">` +
         `<label>工序号</label><input data-f="step_no" type="number" value="${attr(step.step_no)}"/>` +
         `<label>名称</label><input data-f="name" value="${attr(step.name || "")}"/>` +
         `<label>类型</label><select data-f="type">${options}</select>` +
@@ -414,7 +524,9 @@
         `</div></div></div>`;
     }
     const kv = (key, value) => value ? `<div><span class="inline-key">${key}:</span> ${esc(value)}</div>` : "";
-    return `<div class="inline-step ${confClass(confidence)}" id="inline-step-${attr(step.step_no)}"><div class="inline-sno">${esc(step.step_no)}</div><div class="inline-sbody"><div class="inline-step-title">${esc(step.name || "")}<span class="inline-type">${TYPE_LABEL[step.type] || esc(step.type)}</span>${confidence > 0 ? `<span class="inline-confidence">置信 ${Math.floor(confidence * 100)}%</span>` : ""}</div>` +
+    return `<div class="inline-step ${recommendation ? '' : confClass(confidence)}" id="inline-step-${attr(step.step_no)}"><div class="inline-sno">${esc(step.display_no ?? (index+1))}</div><div class="inline-sbody"><div class="inline-step-title">${esc(step.name || "")}<span class="inline-type">${TYPE_LABEL[step.type] || esc(step.type)}</span>${!recommendation && confidence > 0 ? `<span class="inline-confidence">置信 ${Math.floor(confidence * 100)}%</span>` : ""}</div>` +
+      processRecommendationHtml(recommendation) +
+      `<div class="inline-dep">工序编码：${esc(step.step_no)}</div>` +
       (step.description ? `<div class="inline-description">${esc(step.description)}</div>` : "") +
       `<div class="inline-step-grid">${kv("设备", step.equipment)}${kv("工装", step.fixture)}${kv("刀具/量具", step.tooling)}${kv("参数", step.params)}${kv("质量", step.quality)}${step.duration_min != null ? `<div><span class="inline-key">工时:</span> ${esc(step.duration_min)} 分</div>` : ""}</div>` +
       ((step.depends_on || []).length ? `<div class="inline-dep">前序依赖：工序 ${step.depends_on.join("、")}</div>` : "") +
@@ -440,12 +552,14 @@
     const body = state.root.querySelector("[data-inline-body]");
     const analysis = state.analysis;
     if (!analysis) {
-      body.innerHTML = `<div class="inline-empty">尚未生成成本测算。设定批量后点击上方“生成成本测算”，AI 将联网检索材料、外购、加工等行情并拆解结构化成本。</div>`;
+      body.innerHTML = state.costScope === "canonical_ledger"
+        ? `<div class="inline-empty">本件没有当前有效的公式成本明细。请更新尺寸、材料、工艺及库内费率后刷新整单公式成本账；不联网、不独立保存单件材料估价。</div>`
+        : `<div class="inline-empty">尚未生成成本测算。设定批量后点击上方“生成成本测算”。</div>`;
       return;
     }
     const summary = state.summary || {};
     const currency = summary.currency || analysis.currency || "CNY";
-    let html = `<div class="inline-cost-content"><section class="inline-card"><div class="inline-card-title">成本概览</div><div class="inline-cost-total"><strong>${money(summary.computed_total)}</strong><span>元 / 件（${esc(currency)}）</span><em>核算批量 ${analysis.quantity || 1} 件</em></div>`;
+    let html = businessIdentityRow(state) + businessBasisRow(state) + `<div class="inline-cost-content"><section class="inline-card"><div class="inline-card-title">成本概览</div><div class="inline-cost-total"><strong>${money(summary.computed_total)}</strong><span>元 / 件（${esc(currency)}）</span><em>核算批量 ${analysis.quantity || 1} 件</em></div>`;
     if (analysis.summary) html += `<div class="inline-row">${esc(analysis.summary)}</div>`;
     const byCategory = summary.by_category || {};
     const values = Object.values(byCategory).map(Number);

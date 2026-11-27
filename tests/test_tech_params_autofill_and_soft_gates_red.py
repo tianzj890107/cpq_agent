@@ -117,7 +117,11 @@ class GenerateParamsFillsEveryGap(unittest.TestCase):
     def test_autofill_helper_reuses_existing_pipeline(self):
         body = block_from(self.board, "async function aiAutoFillParams()")
         self.assertTrue(body, "找不到 aiAutoFillParams()")
-        self.assertIn("aiParamsAutofill()", body, "补全必须复用既有智能补全")
+        # 2026-10-08：自动链只落需求事实、模型猜测仍要人工核对（Spec
+        # `packaging-round-parts-and-e2e-fact-consistency.md` §3 与 §6.1 授权，
+        # 只改自动调用入参，参数/自动填充流程与门禁断言一个字没放宽）。
+        self.assertIn("aiParamsAutofill({ knownOnly: true })", body,
+                      "补全必须复用智能补全，但不得自动落库模型猜测")
         self.assertIn("aiParamsFinalize(false)", body, "补上的值要复用既有 finalize 落库")
         self.assertIn("applied", body, "只有真的填进了值才值得写一次 finalize")
         for token in ("fetch(", "/api/projects/"):
@@ -244,14 +248,17 @@ class NoScopeCreep(unittest.TestCase):
         events = re.search(r"var EVENT = \{([\s\S]*?)\};", self.runtime)
         self.assertIsNotNone(events, "找不到 EVENT 常量表")
         names = re.findall(r"\b[A-Z_]+:\s*'([^']+)'", events.group(1))
-        # 契约更新（批量动作 partial 批次 ## 85）：逐件批量动作新增「部分完成」终态
-        # `task-partial`（见 docs/specs/tech-batch-action-partial-and-retry-failed.md C1）。
-        # 除这一条外，既有事件仍一个都不能增删。
+        # 契约更新（两处，均**只能新增、不许改旧**）：
+        # · `task-partial`：批量动作「部分完成」终态（`## 85`，
+        #   docs/specs/tech-batch-action-partial-and-retry-failed.md C1）；
+        # · `task-blocked`：一键解析被阻断是**成功以外的第三种终态**，不等于失败
+        #   （`## 226`，docs/specs/tech-board-task-blocked.md C3；此前 8 个事件的看板分不出
+        #   「被挡住」与「跑挂了」，这一条由绿转红已记录在 changelog `## 226` §测试侧）。
         self.assertEqual(sorted(names),
                          sorted(["ready", "action-state", "task-progress", "task-completed",
-                                 "task-partial", "task-failed", "selection-changed",
-                                 "board-status"]),
-                         "除本批新增的 task-partial 外，既有事件不得增删")
+                                 "task-partial", "task-blocked", "task-failed",
+                                 "selection-changed", "board-status"]),
+                         "除已登记的 task-partial / task-blocked 外，既有事件不得增删")
 
 
 if __name__ == "__main__":

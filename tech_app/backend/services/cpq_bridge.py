@@ -27,8 +27,48 @@ class BridgeUnavailable(RuntimeError):
     """连不上一体化服务，或它连不上业务库。"""
 
 
+#: 落点冲突的两个稳定码（服务端 409 回的就是这两个）。界面靠它们弹「认回 / 新建」，
+#: 其余业务拒绝仍旧只是 400 + 一句文案。
+CONFLICT_CODES = ("no_candidate", "multiple_candidates")
+
+#: 落点冲突给用户看的统一文案（界面与 HTTP 层只有这一份，不再各写一句）。
+CONFLICT_MESSAGES = {
+    "no_candidate": "没有找到这张报价卡片。可以『选择已有报价卡片』或"
+                    "『新建报价卡片』（必须写原因）。",
+    "multiple_candidates": "这条回传命中了多张报价卡片，请先选定要落回的那一张。",
+}
+
+
+def is_conflict(exc) -> bool:
+    """这个业务错误是不是落点冲突（只有它需要 409 + 结构化 detail）。"""
+    return str(getattr(exc, "code", "") or "") in CONFLICT_CODES
+
+
+def conflict_detail(exc) -> dict:
+    """落点冲突的结构化 detail：`code` / `candidates` / `message` 三键，前端直接消费。"""
+    code = str(getattr(exc, "code", "") or "")
+    return {"code": code,
+            "candidates": list(getattr(exc, "candidates", []) or []),
+            "message": CONFLICT_MESSAGES.get(code)
+                       or str(getattr(exc, "message", "") or exc)}
+
+
 class BridgeRejected(RuntimeError):
-    """业务侧明确拒绝（权限、数据不合法…）。文案可直接给用户看。"""
+    """业务侧明确拒绝（权限、数据不合法…）。文案可直接给用户看。
+
+    `code` / `candidates` / `status` 是给**落点冲突**用的：服务端已经用 409 回了
+    「没有找到报价卡片 / 命中多张报价卡片」，如果在这里压成一句话，界面就只能显示
+    "回传失败"，用户无从选择。三个字段都有默认值，老调用点 `BridgeRejected("文案")`
+    的行为逐字不变（`code=""`、`status=400`）。
+    """
+
+    def __init__(self, message: str, *, code: str = "",
+                 candidates: Optional[list] = None, status: int = 400):
+        super().__init__(message)
+        self.message = str(message)
+        self.code = str(code or "")
+        self.candidates = list(candidates or [])
+        self.status = int(status or 400)
 
 
 def _post(path: str, token: str, payload: dict) -> dict:
@@ -44,12 +84,17 @@ def _post(path: str, token: str, payload: dict) -> dict:
     except urllib.error.HTTPError as exc:
         raw = exc.read().decode("utf-8", "replace")
         try:
-            message = (json.loads(raw) or {}).get("error") or raw
+            body = json.loads(raw)
+            body = body if isinstance(body, dict) else {}
         except json.JSONDecodeError:
-            message = raw
-        # 400/401/403 是业务判定，原样回给用户；5xx/503 是服务本身的问题。
+            body = {}
+        message = body.get("error") or raw
+        # 400/401/403/409 是业务判定，原样回给用户；5xx/503 是服务本身的问题。
         if exc.code in (400, 401, 403, 409):
-            raise BridgeRejected(str(message)[:400]) from exc
+            # 409 的载荷里带着 code 与 candidates：原样带走，交给 HTTP 层翻成结构化响应。
+            raise BridgeRejected(str(message)[:400], code=str(body.get("code") or ""),
+                                 candidates=body.get("candidates") or [],
+                                 status=exc.code) from exc
         raise BridgeUnavailable(f"CPQ 服务返回 {exc.code}：{str(message)[:200]}") from exc
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         raise BridgeUnavailable(f"连不上 CPQ 服务（{CPQ_AUTH_BASE_URL}）：{exc}") from exc
@@ -80,10 +125,10 @@ def send_to_finance(token: str, session_id: str, title: str, customer: str = "",
                     project_name: str = "", note: str = "",
                     payload: Optional[dict] = None, target_type: str = "",
                     target_role_code: str = "", target_user_id: str = "") -> dict:
-    """2.2 → 财务：工艺与参数定稿，请到 2.3 做成本测算。
+    """2.2 → 报价人员：工艺与参数定稿，请到 2.3 做成本测算。
 
     派发方式与报价助手的「转交任务」一致：role / user / public 三选一。留空则由
-    报价那边落到默认角色（成本测算=财务经理），保持老调用方不用改。
+    报价那边落到默认角色（成本测算=报价人员），保持老调用方不用改。
     """
     return _post("/wf/tech/finance", token, {
         "session_id": session_id, "title": title, "customer": customer,
@@ -155,7 +200,8 @@ def send_to_quote(token: str, session_id: str, title: str, customer: str = "",
                   source_task_id: str = "", result: Optional[dict] = None,
                   source_session_id: str = "", result_version: str = "",
                   business_case_id: str = "", create_new: bool = False,
-                  create_reason: str = "") -> dict:
+                  create_reason: str = "",
+                  handoff_kind: str = "cost_to_quote") -> dict:
     """确认工艺（报价第 2 步）并把卡片推进到第 3 步定价，通知销售经理。
 
     source_task_id 是当初那条「新增工艺」任务：给了它，一体化服务会回到**原来那张
@@ -165,10 +211,12 @@ def send_to_quote(token: str, session_id: str, title: str, customer: str = "",
     一条**真实**的报价 Agent 会话（不再拿技术项目号冒充会话号），返回的 linked_by /
     new_card 会一路带回界面说明白。
     result 是随任务带回去的整机结论（成品编码、四项成本、参数、工艺与零件成本）。
-    business_case_id 是报价—技术—财务—报告共用的稳定业务实例号：服务端拿它作**落点
+    business_case_id 是报价—技术—报价人员—报告共用的稳定业务实例号：服务端拿它作**落点
     的唯一裁决依据**（唯一候选自动关联、多候选停下来让人选、无候选不再静默新建）。
     create_new / create_reason 只在无候选、且用户明确确认"新建报价卡片"并写了原因时
     才为非空；服务端把这些字段原样带回来（business_case_id / candidates / recovery）。
+    handoff_kind 默认 "cost_to_quote"（三个原行业的四个调用点逐字不变）；包装成本走
+    "packaging_cost_to_quote"，由服务端按它分流快照与落点（包装第 8 批，Spec §4.3）。
     """
     return _post("/wf/tech/handoff", token, {
         "session_id": session_id,
@@ -179,7 +227,7 @@ def send_to_quote(token: str, session_id: str, title: str, customer: str = "",
         "source_task_id": source_task_id,
         "source_session_id": source_session_id,
         "result": result or {},
-        "handoff_kind": "cost_to_quote",
+        "handoff_kind": str(handoff_kind or "cost_to_quote"),
         "result_version": result_version,
         "business_case_id": business_case_id,
         "create_new": bool(create_new),

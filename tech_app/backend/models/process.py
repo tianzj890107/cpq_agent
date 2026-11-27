@@ -135,6 +135,17 @@ class ProcessStep(BaseModel):
     )
     note: Optional[str] = Field(None, description="备注")
     confidence: float = Field(0.6, description="该工序的置信度 0~1")
+    operation_code: Optional[str] = None
+    original_step_no: Optional[float] = None
+    standard_seconds: Optional[float] = None
+    time_source: Optional[str] = None
+    source_ref: Optional[str] = None
+    recommendation: Optional[dict] = None  # 包装展示来源；不是审批或成本依据
+    part_codes: List[str] = Field(default_factory=list, description="项目新增工序关联的完整业务零件")
+    assembly_connection_ids: List[str] = Field(default_factory=list, description="本工序实际完成的跨零件连接ID，不用于单件制造")
+    scope: Optional[str] = None
+    formula_code: Optional[str] = None
+    cost_parameters: dict = Field(default_factory=dict)
 
     @model_validator(mode="before")
     @classmethod
@@ -143,7 +154,7 @@ class ProcessStep(BaseModel):
             return value
         data = dict(value)
         _alias_value(data, "step_no", "seq", "sequence", "no", "step", "工序号")
-        _alias_value(data, "name", "process_name", "operation", "process", "工序名称")
+        _alias_value(data, "name", "step_name", "operation_name", "title", "process_name", "operation", "process", "工序名称")
         _alias_value(data, "type", "process_type", "operation_type", "工序类型")
         _alias_value(data, "description", "content", "process_content", "operation_content", "requirement", "工序内容")
         _alias_value(data, "equipment", "machine", "machine_tool", "设备", "机床")
@@ -239,7 +250,7 @@ class OutlineStep(BaseModel):
             return value
         data = dict(value)
         _alias_value(data, "step_no", "no", "seq", "工序号", "序号")
-        _alias_value(data, "name", "step_name", "工序名称", "工序")
+        _alias_value(data, "name", "step_name", "operation_name", "title", "工序名称", "工序")
         _alias_value(data, "type", "process_type", "工序类型", "类型")
         _alias_value(data, "equipment", "machine", "设备", "机床")
         _alias_value(data, "duration_min", "duration", "工时", "单件工时")
@@ -279,6 +290,7 @@ class ProcessOutline(BaseModel):
 
 
 class ProcessPlan(BaseModel):
+    assembly_connections: List[dict] = Field(default_factory=list, description="包装跨零件连接建议：每条含id、part_codes、name、method、evidence；只引用当前完整业务零件")
     part_id: str = Field("", description="对应零件编号")
     part_name: str = Field("", description="零件名称")
     material: Optional[str] = Field(None, description="材料牌号")

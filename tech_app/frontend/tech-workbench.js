@@ -77,9 +77,23 @@
       ],
     },
   };
+  // 仅包装行业改变第三阶段的业务显示；view key / 后端 stage id 保持不变。
+  const PACKAGING_PROCESS_TABS = [
+    { key: 'params', label: '排版排模', no: '3.1', stage: 'process', view: 'params' },
+    { key: 'process', label: '组装工艺', no: '3.2', stage: 'process', view: 'process' },
+  ];
+  const PACKAGING_COST_TABS = CHILD_TAB_PROXY.cost.tabs.map(tab =>
+    ({...tab,no:'3.'+tab.no.split('.')[1],label:tab.key==='assembly'?'整单成本':tab.label}));
+  const PACKAGING_MAJOR_STEPS=MAJOR_STEPS.filter(m=>m.entry!=='process').map(m=>({...m,
+    no:Number(m.no)>3?String(Number(m.no)-1):m.no,
+    entry:m.no==='1'?'requirement-confirm':m.entry,
+    stages:m.stages.filter(id=>id!=='requirement-review'),
+    label:m.no==='1'?'确认及审核':m.label}));
+  function visibleMajors(){return state.industry==='packaging'?PACKAGING_MAJOR_STEPS:MAJOR_STEPS;}
+  function visibleStages(){return state.industry==='packaging'?STAGES.filter(s=>!['process','requirement-review'].includes(s.id)):STAGES;}
 
   function currentMajorStep() {
-    return MAJOR_STEPS.find(major => major.stages.includes(state.stage)) || MAJOR_STEPS[0];
+    return visibleMajors().find(major => major.stages.includes(state.stage)) || visibleMajors()[0];
   }
   // 大流程完成态：组内全部内部 stage 完成（来自 /workflow、/summary 的真实完成集合）才算完成。
   function isMajorDone(major) {
@@ -116,7 +130,7 @@
     'process': {
       pageContext: '3 组装与整合',
       label: '组装与整合',
-      hint: '可让我上传整合图纸、生成参数推荐与组装工艺；确认结果与发送财务请用底栏操作。',
+      hint: '可让我上传整合图纸、生成参数推荐与组装工艺；确认结果与发送报价人员请用底栏操作。',
     },
     'cost': {
       pageContext: '4 成本测算',
@@ -171,7 +185,7 @@
   function stageMeta(id) { return STAGES.find((item) => item.id === id) || null; }
   function stageIndex(id) {
     const meta = stageMeta(id);
-    return meta ? STAGES.indexOf(meta) : -1;
+    return meta ? visibleStages().indexOf(meta) : -1;
   }
 
   /* ---------------------------------------------------------- URL 状态 */
@@ -201,7 +215,6 @@
     state.stage = previous;
     if (target === previous) {
       renderTop();
-      mountStageFrame();
       syncChatProject();
       syncAgentStageContext();
       return;
@@ -218,7 +231,7 @@
     const canNav = Boolean(state.project || state.stage === 'requirement-create');
     const activeMajor = currentMajorStep();
     let html = '';
-    MAJOR_STEPS.forEach((major, idx) => {
+    visibleMajors().forEach((major, idx) => {
       const cls = ['tech-step-btn'];
       const isActive = major === activeMajor;
       const isDone = !isActive && isMajorDone(major);
@@ -228,12 +241,12 @@
       const nodeInner = isDone ? '<i class="ti ti-check" aria-hidden="true"></i>' : major.no;
       html += `<button type="button" class="${cls.join(' ')}" data-major-step="${major.no}" data-entry="${major.entry}" ${allowed ? '' : 'disabled'} title="${major.no} ${major.label}">` +
         `<span class="tech-step-node">${nodeInner}</span><span class="tech-step-label">${major.label}</span></button>`;
-      if (idx < MAJOR_STEPS.length - 1) html += '<span class="tech-step-line" aria-hidden="true"></span>';
+      if (idx < visibleMajors().length - 1) html += '<span class="tech-step-line" aria-hidden="true"></span>';
     });
     bar.innerHTML = html;
     bar.querySelectorAll('[data-major-step]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const step = MAJOR_STEPS.find((item) => item.no === btn.dataset.majorStep) || MAJOR_STEPS[0];
+        const step = visibleMajors().find((item) => item.no === btn.dataset.majorStep) || visibleMajors()[0];
         if (state.stage === step.entry) return;
         if (!state.project && step.entry !== 'requirement-create') {
           setStateView('error', '尚未绑定项目', '请先在「创建」中上传图纸并保存草稿创建项目，再进入后续步骤。');
@@ -249,7 +262,7 @@
     const prev = $('techPrev');
     const next = $('techNext');
     if (prev) prev.disabled = !canNav || currentIdx <= 0;
-    if (next) next.disabled = !canNav || currentIdx < 0 || currentIdx >= STAGES.length - 1;
+    if (next) next.disabled = !canNav || currentIdx < 0 || currentIdx >= visibleStages().length - 1;
     renderContextSubsteps();
   }
 
@@ -311,6 +324,9 @@
       return;
     }
     Promise.resolve(bridge.navigateView(view, {})).then(() => {
+      const next = new URL(location.href);
+      next.searchParams.set('view', view);
+      history.replaceState(history.state, '', next.href);
       setBoardNotice('');
       syncChildTabActive(CHILD_TAB_PROXY[state.stage] || null);
     }).catch((error) => {
@@ -329,8 +345,16 @@
     const title = $('techContextTitle');
     if (!bar) return;
     const major = currentMajorStep();
-    const substeps = CONTEXT_SUBSTEPS[major.no] || [];
-    const proxy = CHILD_TAB_PROXY[state.stage] || null;
+    const originalPhase=(stageMeta(state.stage)||{}).phase || major.no;
+    const substeps = (CONTEXT_SUBSTEPS[originalPhase] || []).filter(s=>state.industry!=='packaging'||
+      (s.stage!=='requirement-review' && (s.stage!=='requirement-create'||!state.quoteOrigin))).map(s=>state.industry==='packaging'?{...s,
+        no:Number(s.no.split('.')[0])>=4?(Number(s.no.split('.')[0])-1)+'.'+s.no.split('.')[1]:s.no,
+        label:s.stage==='requirement-confirm'?'确认及审核':s.label}:s);
+    const originalProxy = CHILD_TAB_PROXY[state.stage] || null;
+    const proxy = state.industry === 'packaging' && state.stage === 'process'
+      ? { tabs: PACKAGING_PROCESS_TABS }
+      : state.industry === 'packaging' && state.stage === 'cost'
+        ? { tabs: PACKAGING_COST_TABS } : originalProxy;
     const canNav = Boolean(state.project || state.stage === 'requirement-create');
     if (title) title.textContent = major.title || major.label;
     if (header) header.hidden = false;
@@ -408,9 +432,17 @@
     }
     const cached = projectNames.get(project);
     if (cached && cached.project && (!taskId || cached.task)) {
+      state.industry = cached.industry || '';
+      state.quoteOrigin=Boolean(cached.quoteOrigin);
+      if(state.industry==='packaging' && ['process','requirement-review'].includes(state.stage)){
+        applyStage(state.stage==='process'?'cost':'requirement-confirm');return;
+      }
+      renderContextSubsteps();
       renderProjectLabel();
       return;
     }
+    state.industry = '';
+    state.quoteOrigin=false;
     label.textContent = '加载项目…';
     label.title = `project=${project}` + (taskId ? ` task_id=${taskId}` : '');
     resolveProjectNames(project, taskId);
@@ -435,6 +467,17 @@
     const entry = projectNames.get(project) || {};
     const data = projectData || {};
     const requirement = (requirementData && requirementData.requirement) || {};
+    const previousIndustry=state.industry;
+    state.industry = String((requirement.data && requirement.data.industry)
+      || (data.meta && data.meta.industry) || '');
+    state.quoteOrigin=Boolean((data.meta||{}).quote_task_id || (requirement.data||{}).quote_session_id);
+    if(state.industry==='packaging' && ['process','requirement-review'].includes(state.stage)){
+      applyStage(state.stage==='process'?'cost':'requirement-confirm');return;
+    }
+    entry.industry = state.industry;
+    entry.quoteOrigin=state.quoteOrigin;
+    syncAgentStageContext();
+    renderContextSubsteps();
     const projectName = String(
       (data.meta && data.meta.project_name)
       || (requirement && requirement.title)
@@ -446,6 +489,7 @@
     const taskName = taskDisplayName(task);
     if (taskName) entry.task = taskName;
     if (entry.project || entry.task) projectNames.set(project, entry);
+    if(previousIndustry!==state.industry)renderTop();
     renderProjectLabel();
   }
 
@@ -748,8 +792,7 @@
       const detail = primaryDiagnostic(entries, primaries);
       primaryDiagnosticShown = detail;
       console.error('[tech-workbench] ' + detail);
-      // 两个以上主按钮是明确的快照毛病：标题行按 error 等级说出来（清除时回落步骤状态）。
-      if (primaries.length > 1) setBoardNotice(detail, 'error');
+      // 内部动作契约诊断只留控制台，不覆盖业务状态，也不向用户暴露实现字段。
     }
     setChatButton($('techChatPrimary'), {
       label: primaryEntry ? primaryEntry.label : '主要操作',
@@ -776,7 +819,11 @@
   /* 阶段上下文只写进父页唯一的 #techChatPane：不克隆子页面 DOM、不清空历史会话、
      草稿或项目绑定；接口缺失、iframe 未加载或抛错时安全退出，流程切换照常。 */
   function stageAgentContext() {
-    const context = STAGE_AGENT_CONTEXT[state.stage];
+    const baseContext = STAGE_AGENT_CONTEXT[state.stage];
+    const context=state.industry==='packaging' && baseContext?{...baseContext,
+      label:state.stage==='requirement-confirm'?'确认及审核':baseContext.label,
+      pageContext:state.stage==='requirement-confirm'?'1.2 确认及审核':baseContext.pageContext.replace(/^4 /,'3 ').replace(/^5\./,'4.'),
+      hint:state.stage==='drawing'?'解析图纸并完成零件工艺，之后直接发送报价人员核算成本；无排模或独立组装步骤。':baseContext.hint}:baseContext;
     if (!context) return null;
     // 只返回模型请求需要的语义上下文（stage / project / pageContext 等），
     // 不再构造任何供可见卡片渲染的动作；用户操作走统一操作栏与看板桥。
@@ -858,6 +905,12 @@
 
   /* ---------------------------------------------------------- 步骤切换 */
   function applyStage(stageId, opts) {
+    if(state.industry==='packaging')stageId=stageId==='process'?'cost':stageId==='requirement-review'?'requirement-confirm':stageId;
+    if (stageId === state.stage
+        && (!opts || !opts.project || opts.project === state.project)
+        && (!opts || !opts.taskId || opts.taskId === state.taskId)) {
+      return; // 重复加载通知不是导航，不重建看板，也不打断任务。
+    }
     if (!stages.has(stageId)) {
       setStateView('error', '未知步骤', `stage=${stageId} 不在白名单内，已拒绝加载。`);
       return;
@@ -887,14 +940,14 @@
   if (prevBtn) prevBtn.addEventListener('click', () => {
     const idx = stageIndex(state.stage);
     if (idx <= 0) return;
-    const target = STAGES[idx - 1];
+    const target = visibleStages()[idx - 1];
     if (!state.project && target.id !== 'requirement-create') return;
     guardedStage(target.id, 'prev');
   });
   if (nextBtn) nextBtn.addEventListener('click', () => {
     const idx = stageIndex(state.stage);
-    if (idx < 0 || idx >= STAGES.length - 1) return;
-    const target = STAGES[idx + 1];
+    if (idx < 0 || idx >= visibleStages().length - 1) return;
+    const target = visibleStages()[idx + 1];
     if (!state.project && target.id !== 'requirement-create') {
       setStateView('error', '尚未绑定项目', '请先在「创建」中保存草稿创建项目，再进入下一步。');
       return;
@@ -1003,6 +1056,7 @@
         : null;
       const label = techModelLabel(settings);
       node.textContent = label === '未配置模型' ? label : `· ${label}`;
+      node.title = '当前全局/账户会话模型；CAD 视觉辅助可能使用视觉模型路由，实际调用以任务记录为准。';
     } catch (error) {
       node.textContent = '· 未配置模型';
     }
@@ -1215,6 +1269,8 @@
   }
   async function techHistoryRestore(projectId) {
     if (!projectId) return;
+    const startedStage = state.stage;
+    const startedProject = state.project;
     closeTechHistory();
     const id = encodeURIComponent(projectId);
     try {
@@ -1225,10 +1281,11 @@
           .then((r) => r.ok ? r.json() : {}),
         fetch(`/api/projects/${id}/summary`, { headers: authHeaders() })
           .then((r) => r.ok ? r.json() : {}),
-        fetch(`/api/projects/${id}/cost-review`, { headers: authHeaders() })
+        fetch(`/api/projects/${id}/cost-review?view=saved`, { headers: authHeaders() })
           .then((r) => r.ok ? r.json() : {})
           .catch(() => ({})),
       ]);
+      if (state.stage !== startedStage || state.project !== startedProject) return;
       const aggregate = results[2] || {};
       const steps = aggregate.steps || {};
       const stage = techStageFromProject(results[0] || {}, results[1] || {}, {
@@ -1285,4 +1342,6 @@
   bindTechSettingsModal();
   refreshTechModelLabel();
   if (state.project) refreshProgress();
+  if (state.project && new URLSearchParams(location.search).get('restore') === '1'
+      && !new URLSearchParams(location.search).get('stage')) techHistoryRestore(state.project);
 })();
