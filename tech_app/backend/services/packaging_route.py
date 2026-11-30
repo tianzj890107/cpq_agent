@@ -637,6 +637,14 @@ def _empty_route(requirement_no: str, confirmed_versions: int) -> dict:
     }
 
 
+def _instance_route_steps(project_id: str, records: list, box_type_code: str) -> list:
+    from . import packaging_assembly, packaging_process_instances
+
+    return packaging_assembly.append_operations(project_id,
+        packaging_process_instances.expand(records, templates=kb_repo.packaging_process_templates(),
+                                           box_type_code=box_type_code))
+
+
 def _stale_reasons(row: dict, steps: list, versions: list, project_id: str) -> tuple:
     """确认后再次读取：与最近一次冻结版本比对（Spec §3.2）。
 
@@ -657,9 +665,7 @@ def _stale_reasons(row: dict, steps: list, versions: list, project_id: str) -> t
             if _stored_source_versions(row).get('part_process_hash'):
                 from . import packaging_process_instances
                 live = packaging_process_instances.collect(project_id)
-                from . import packaging_assembly
-                current = {'steps':packaging_assembly.append_operations(project_id,
-                    packaging_process_instances.expand(live['records']))}
+                current = {'steps': _instance_route_steps(project_id, live['records'], box_code)}
             else:
                 current = build_route_steps(box_code, data)
         except RouteError as exc:
@@ -868,13 +874,10 @@ def build_route(project_id: str, requirement_no: str = "") -> dict:
 
     _save_template_gap(project_id, req_no, template_gap)
     if instances['active']:
-        from . import packaging_assembly
         try:
             # 库内**对不上**的件（相似命中/没命中）按相似件补缺工时（Spec
             # `packaging-cost-estimate-missing-params.md` §2.3）：精确命中与已有时工的步一字不改。
-            unified_steps = packaging_assembly.append_operations(project_id,
-                packaging_process_instances.expand(instances['records'],
-                    templates=kb_repo.packaging_process_templates(), box_type_code=box_code))
+            unified_steps = _instance_route_steps(project_id, instances['records'], box_code)
         except ValueError as exc:
             raise RouteError(str(exc),409,'assembly_inputs_changed') from exc
         known_seconds = [_num(s.get('standard_seconds')) for s in unified_steps

@@ -157,7 +157,7 @@ class DemoFlow(unittest.TestCase):
         from fastapi import FastAPI
         from fastapi.testclient import TestClient
         from tech_app.backend import main
-        from tech_app.backend.services import (integration, packaging_demo_flow, packaging_match, packaging_name_assist,
+        from tech_app.backend.services import (da_process_routing, integration, packaging_demo_flow, packaging_match, packaging_name_assist,
                                                packaging_process_confirmation)
         from tests.test_packaging_process_preflight_recovery_red import ACTOR, business_part
 
@@ -172,7 +172,7 @@ class DemoFlow(unittest.TestCase):
             "derived_from_drawing": True,
             "business_parts": [first, latter],
         })
-        plan = {"part_class": "packaging", "steps": [{"step_no": 10, "name": "模切", "standard_seconds": 30}]}
+        plan = {"part_class": "packaging", "steps": [{"step_no": 10, "name": "模切"}]}
         recommendation = (plan, {"summary": {}})
         queued = []
 
@@ -191,6 +191,7 @@ class DemoFlow(unittest.TestCase):
             mock.patch.object(main.tasks, "submit", side_effect=finish_task),
             mock.patch.object(main.process, "outline_process", return_value=recommendation),
             mock.patch.object(main.process, "compute", return_value={}),
+            mock.patch.object(da_process_routing, "for_row", return_value={"status": "not_found"}),
             mock.patch.object(packaging_demo_inputs, "demo_process_plan", return_value=recommendation),
             mock.patch.object(packaging_name_assist, "prepare"),
         ):
@@ -209,10 +210,16 @@ class DemoFlow(unittest.TestCase):
         self.assertTrue(state["ready"], f"本批已生成但确认缺少有效结论: {state['missing']}")
         self.assertEqual(approved, store.load_requirement(PID))
         integration.confirm_process(PID, ACTOR)
-        # The original action can encounter a correct box on the approved requirement,
-        # but no match decision and a missing internal measurement.
+        # Reproduce the wine-box acceptance order: the size is present in the source
+        # text, but the approved structured requirement has no box or dimensions.
         pending_box_requirement = store.load_requirement(PID)
-        pending_box_requirement['data'].pop('inner_width')
+        pending_box_requirement['data'] = {
+            'industry': 'packaging', 'packaging_category': '酒盒', 'packaging_product_name': '茅台酒盒',
+            'closure_type': '天地盖', 'v_groove': 'yes', 'quote_quantity': 1000,
+            'description': ('茅台酒盒\n尺寸（mm） 50*40*30；盖面纸，铜版纸，180克重，亮膜；'
+                            '底面纸铜版纸，哑膜，180克重；盖板材灰板，厚度2.5mm，V槽，'
+                            '闭合方式：天地盖，包装品类：酒盒、盒型：高档酒盒；预计首批定1000个'),
+        }
         store.save_requirement(PID, pending_box_requirement)
         approved = store.load_requirement(PID)
         da_db.execute('DELETE FROM wip_packaging_box_match WHERE project_id=? AND requirement_no=?', (PID, REQ_NO))
@@ -231,8 +238,12 @@ class DemoFlow(unittest.TestCase):
                 self.assertEqual(200, response.status_code, response.text)
                 self.assertEqual('fixture-finance', response.json()['finance']['task_id'])
             send.assert_called_once()
-            payload = send.call_args.args[6]['tech_cost']['requirement']
-            self.assertGreater(payload['inner_width'], 0)
+            snapshot = send.call_args.args[6]['tech_cost']
+            payload = snapshot['requirement']
+            self.assertEqual([50, 40, 30], [payload[f'inner_{key}'] for key in ('length', 'width', 'height')])
+            self.assertFalse(snapshot['route']['stale'])
+            self.assertEqual('confirmed', snapshot['route']['status'])
+            self.assertTrue(all(step['standard_seconds'] > 0 for step in snapshot['route']['steps']))
         self.assertEqual(BOX, packaging_match.load_box_match(PID, REQ_NO)['confirmed_box_type'])
         packaging_match.run_box_match(PID, REQ_NO)
         self.assertFalse(packaging_match.load_box_match(PID, REQ_NO)['stale'])
@@ -249,6 +260,11 @@ class DemoFlow(unittest.TestCase):
         self.assertTrue(packaging_process_confirmation.status(PID)['confirmed'])
         self.assertEqual(approved, store.load_requirement(PID))
         self.assertEqual(current, packaging_parts.load_business_parts(PID))
+
+        with mock.patch.object(kb_repo, 'packaging_process_templates', return_value=[{
+            'box_type_code': BOX, 'step_name': '模切', 'standard_seconds': 777,
+        }]):
+            self.assertIn('route_changed', packaging_route.load_route(PID, REQ_NO)['stale_reasons'])
 
         for revision in range(packaging_parts.MAX_VERSIONS):
             current['business_parts'][1]['name'] = f'其他零件修改 {revision}'
@@ -284,6 +300,20 @@ class DemoFlow(unittest.TestCase):
                     packaging_match.confirm_box_for_finance_handoff(PID, saved, ACTOR)
                 self.assertEqual(before, da_repo.load_box_match(PID, REQ_NO))
                 self.assertEqual(saved, store.load_requirement(PID))
+
+    def test_selected_box_can_supply_a_missing_dimension_without_editing_the_requirement(self):
+        from tech_app.backend.services import packaging_match
+        from tests.test_packaging_process_preflight_recovery_red import ACTOR
+
+        self._prepare_project()
+        requirement = store.load_requirement(PID)
+        requirement['data'].pop('inner_width')
+        store.save_requirement(PID, requirement)
+        saved = store.load_requirement(PID)
+        da_repo.update_box_match_decision(PID, REQ_NO, decision='pending', confirmed_box_type='')
+        packaging_match.confirm_box_for_finance_handoff(PID, saved, ACTOR)
+        self.assertGreater(packaging_match.finance_handoff_order_data(PID, saved)['inner_width'], 0)
+        self.assertEqual(saved, store.load_requirement(PID))
 
     def test_batch_workers_can_save_distinct_part_results_at_the_same_time(self):
         codes = [f'FIXTURE-P{i:02d}' for i in range(1, 29)]

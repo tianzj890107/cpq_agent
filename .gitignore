@@ -44,3 +44,6 @@ open-claude/.venv/
 裕同包装项目-待开发/
 # 一次性脚本（scripts/tmp_*.py）：本地临时通道，不参与部署，可随时删除
 scripts/tmp_*.py
+
+# ---- 客户资料与外部参考（只在本机归档，不入库）----
+docs/references/
