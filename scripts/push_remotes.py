@@ -72,7 +72,7 @@ def main():
         proc = git("push", remote, f"{head}:refs/heads/{branch}", check=False)
         if proc.returncode:
             results[remote] = (False, (proc.stderr or proc.stdout).strip())
-        elif remote_sha(remote) != head:
+        elif remote_sha(remote, branch) != head:
             results[remote] = (False, "push 后 SHA 不一致")
         else:
             results[remote] = (True, "")
