@@ -4,7 +4,7 @@
 
 ## 发布链路
 
-当前包装开发分支为 `ytbz`，双推GitLab和GitHub同名分支。GitLab `master` 是正式发布主线，正式部署优先使用已经在 `master` 上定版并推送的 tag；34演示环境在用户明确授权后使用 `scripts/deploy_34_bare.sh <已双推的精确commit>` 直接部署 `ytbz`，不要求merge，也不创建tag或Release。原 `20260909` 保留，不自动改写。临时验证部署必须明确记录 commit。
+开发主线是 `master`：新功能从 `master` 拉 `feat/*`，完成后 MR 合入 `master`。`ytbz` 已冻结为历史分叉（含报价侧演示前端），只读保留，不再提交或部署。34 演示环境当前运行旧前端线 `fix/packaging-process-preflight`（`947f62c` 基线），用户明确授权后用 `scripts/deploy_34_bare.sh <已双推的精确commit>` 直接部署该分支或 `master` 的精确 commit，不要求 merge，也不创建 tag 或 Release。原 `20260909` 保留，不自动改写。临时验证部署必须明确记录 commit。
 
 目标服务端口为 `8010`，技术工艺子服务内部使用 `8012`，产品图片子服务使用 `8011`。部署不得删除或覆盖服务器上的模型设置、历史会话、上传文件和数据库数据。
 
@@ -893,7 +893,7 @@ export PATH="/home/data/cpq-tools/xvfb-user/root/usr/bin:$PATH"   # ② xvfb-run
 # 项目 id 从哪儿来：跑过"一键解析图纸"的项目才有零件文档，下列命令直接把 id 打出来
 # 注意根目录是 tech_app/tech_data（运行目录）；tech_app/data 只是历史/杂项目录（34 上 0 个项目）
 ls -1 tech_app/tech_data/*/packaging_parts.json 2>/dev/null | cut -d/ -f3
-CPQ_PARTS_PROJECT_ID=<项目id> bash scripts/deploy_34_bare.sh ytbz
+CPQ_PARTS_PROJECT_ID=<项目id> bash scripts/deploy_34_bare.sh fix/packaging-process-preflight
 # 不提供时这一步 skip 并打印原因；没有上面那个文件就说明还没人在这个环境点过"一键解析"，
 # 先去页面跑一次，别凭空造项目
 ```

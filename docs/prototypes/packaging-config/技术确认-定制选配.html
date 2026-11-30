@@ -1,0 +1,755 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>技术确认 · 定制选配</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+:root{--blue:#2563eb;--blue-d:#1d4ed8;--blue-bg:#eaf2ff;--bg:#f4f6ff;--line:#e4e8f2;--txt:#1f2937;--sub:#8a93a5;--ok:#16a34a;--warn:#d97706;--warn-bg:#fff7e6;--red:#dc2626;--purple:#7c3aed}
+body{font-family:"PingFang SC","Microsoft YaHei",sans-serif;color:var(--txt);background:var(--bg);font-size:13px;overflow:hidden}
+button{font-family:inherit;cursor:pointer}
+.hidden{display:none!important}
+
+/* ---------- 工作台框架（与 技术确认-非定制选配 一致） ---------- */
+.ws{height:100vh;display:flex;flex-direction:column;overflow:hidden;background:#fff}
+.topbar{height:48px;flex-shrink:0;border-bottom:1px solid var(--line);display:flex;align-items:center;padding:0 16px;gap:14px;background:#fff}
+.brand{display:flex;align-items:center;gap:7px;font-weight:600;color:var(--blue-d)}
+.brand .ai{background:var(--blue);color:#fff;font-size:10px;padding:1px 5px;border-radius:4px}
+.mini-sel{border:1px solid var(--line);border-radius:6px;padding:4px 8px;font-size:12px;color:#5b6475;background:#fff;font-family:inherit}
+.proj{flex:1;text-align:center;font-size:12.5px;color:#5b6475}
+.proj b{color:var(--txt);font-weight:600}
+.modelinfo{font-size:12px;color:var(--sub)}
+.link{color:var(--blue);font-size:12px;cursor:pointer}
+.main{flex:1;display:flex;min-height:0}
+.rail{width:50px;flex-shrink:0;background:#fff;border-right:1px solid var(--line);display:flex;flex-direction:column;align-items:center;padding:10px 0;gap:14px}
+.rail .ic{width:30px;height:30px;display:flex;align-items:center;justify-content:center;color:#9aa3b5;border-radius:8px;cursor:pointer}
+.rail .ic.on{background:var(--blue-bg);color:var(--blue)}
+.rail .sp{flex:1}
+.chat{width:clamp(280px,27vw,392px);flex-shrink:0;border-right:1px solid var(--line);display:flex;flex-direction:column;background:#fafbfe;min-height:0}
+.chat-hd{height:42px;flex-shrink:0;border-bottom:1px solid var(--line);display:flex;align-items:center;padding:0 15px;font-size:13px;font-weight:600;color:#3c4657;gap:6px}
+.chat-hd .dot{width:6px;height:6px;border-radius:50%;background:var(--blue)}
+.msgs{flex:1;overflow:auto;padding:14px 12px;display:flex;flex-direction:column;gap:12px}
+.msg.bubble{align-self:flex-end;background:var(--blue);color:#fff;padding:10px 12px;border-radius:10px 10px 2px 10px;font-size:12.5px;line-height:1.7;max-width:96%;word-break:break-all}
+.msg.ai{align-self:flex-start;background:#fff;border:1px solid var(--line);border-radius:10px 10px 10px 2px;padding:11px 12px;font-size:12.5px;line-height:1.75;max-width:100%}
+.msg.ai .r{color:var(--ok);font-weight:600}
+.msg.ai .hint{color:var(--sub);font-size:11.5px;margin-top:6px}
+.msg.think{align-self:flex-start;width:100%;background:#fff;border:1px solid var(--line);border-radius:10px 10px 10px 2px;padding:11px 12px;color:#334155;font-size:12px;line-height:1.75}
+.msg.think .hd{color:var(--blue);font-weight:600;margin-bottom:3px}
+.msg.think .k{color:var(--blue-d)}
+.msg.think .dim{color:#8a93a5}
+.ops{flex-shrink:0;padding:8px 12px;border-top:1px solid var(--line);background:#fff;display:flex;flex-wrap:wrap;gap:6px}
+.ops button{border:1px solid #dfe4f0;background:#fff;border-radius:6px;padding:5px 8px;font-size:11.5px;color:#5b6475}
+.ops button:hover{border-color:#a9c4ff;color:var(--blue)}
+.ops button.pri{background:var(--blue);border-color:var(--blue);color:#fff}
+.composer{flex-shrink:0;margin:0 12px 6px;border:1px solid #cddcf8;border-radius:8px;background:#fff;padding:7px 8px;display:flex;align-items:flex-end;gap:6px}
+.composer textarea{flex:1;border:none;outline:none;resize:none;height:40px;font-family:inherit;font-size:12px;line-height:1.6;color:var(--txt)}
+.composer .snd{width:26px;height:26px;border:none;border-radius:6px;background:var(--blue);color:#fff;display:flex;align-items:center;justify-content:center;flex-shrink:0}
+.chat-tip{flex-shrink:0;padding:0 12px 8px;font-size:10.5px;color:#b0b7c4;line-height:1.5}
+.work{flex:1;display:flex;flex-direction:column;min-width:0;min-height:0}
+.steps{height:54px;flex-shrink:0;border-bottom:1px solid var(--line);display:flex;align-items:center;padding:0 18px;background:#fbfcff;overflow-x:auto}
+.stp{display:flex;align-items:center;gap:7px;white-space:nowrap;cursor:pointer;color:#9aa3b5;font-size:12px}
+.stp .n{width:20px;height:20px;border-radius:50%;border:1px solid #d5dbe8;display:flex;align-items:center;justify-content:center;font-size:11px;background:#fff}
+.stp.on{color:var(--blue);font-weight:600}
+.stp.on .n{background:var(--blue);border-color:var(--blue);color:#fff}
+.stp.done{color:#5b6475}
+.stp.done .n{background:#dcfce7;border-color:#86efac;color:#15803d}
+.line{width:26px;height:1px;background:#dfe4f0;margin:0 8px;flex-shrink:0}
+.workbody{flex:1;overflow:auto;min-height:0;padding:14px 18px}
+.statusbar{height:44px;flex-shrink:0;border-top:1px solid var(--line);background:#fbfcff;display:flex;align-items:center;padding:0 16px;gap:12px;font-size:11.5px;color:#8a93a5}
+.statusbar b{color:#5b6475;font-weight:600}
+.statusbar .sp{flex:1}
+.statusbar .ghost{border:1px solid var(--line);background:#fff;border-radius:6px;padding:6px 12px;font-size:11.5px;color:#5b6475}
+.statusbar .primary{border:none;background:var(--blue);color:#fff;border-radius:6px;padding:7px 14px;font-size:11.5px}
+.sheader{display:flex;align-items:center;gap:10px;margin-bottom:12px;flex-wrap:wrap}
+.sheader h2{font-size:16px;font-weight:600}
+.sheader .sub{font-size:11.5px;color:var(--sub)}
+.card{border:1px solid var(--line);border-radius:10px;background:#fff;margin-bottom:12px;overflow:hidden}
+.card .ch{display:flex;align-items:center;gap:8px;padding:11px 14px;border-bottom:1px solid var(--line);background:#fafbfe;flex-wrap:wrap}
+.card .ch h3{font-size:13px;font-weight:600}
+.card .ch .d{font-size:11px;color:var(--sub)}
+.card .ch .sp{flex:1}
+.card .cb{padding:14px}
+table{width:100%;border-collapse:collapse;font-size:12px}
+th{text-align:left;font-weight:500;color:#8a93a5;background:#f7f9fd;padding:8px 10px;border-bottom:1px solid var(--line);white-space:nowrap}
+td{padding:8px 10px;border-bottom:1px solid #f0f2f7;vertical-align:middle}
+tr:last-child td{border-bottom:none}
+.pill{display:inline-block;font-size:10px;padding:1px 6px;border-radius:4px;border:1px solid var(--line);background:#f8fafc;color:#64748b}
+.pill.ok{background:#f0fdf4;border-color:#bbf7d0;color:#15803d}
+.pill.no{background:#fef2f2;border-color:#fecaca;color:#dc2626}
+.pill.cus{background:#fffbeb;border-color:#fcd34d;color:#b45309}
+.pill.info{background:#eff6ff;border-color:#bfdbfe;color:#1d4ed8}
+.pill.dev{background:#f5f3ff;border-color:#ddd6fe;color:#6d28d9}
+.pill.blue{background:#eff6ff;border-color:#bfdbfe;color:#1d4ed8;font-size:12px;padding:3px 12px;border-radius:999px}
+.code{font-family:Consolas,monospace;font-size:11px;color:#8a93a5}
+.num{text-align:right;font-family:Consolas,monospace}
+.hl{color:var(--blue-d);font-weight:700}
+.hl-g{color:var(--ok);font-weight:600}
+.toast{position:fixed;left:50%;top:24px;transform:translateX(-50%);background:#2b3648;color:#fff;padding:10px 18px;border-radius:8px;font-size:12.5px;opacity:0;transition:.25s;pointer-events:none;z-index:99}
+.toast.show{opacity:1}
+
+/* ---------- 第1步：定制评估需求（照截图「工艺评估需求表单」模式） ---------- */
+.form-band{display:flex;align-items:center;gap:12px;margin-bottom:12px}
+.form-band .t{font-size:16px;font-weight:600}
+.form-band .st{font-size:12px;padding:3px 12px;border-radius:999px;border:1px solid #bbf7d0;background:#f0fdf4;color:#15803d;font-weight:600}
+.form-band .st.wait{border-color:#fcd34d;background:#fffbeb;color:#b45309}
+.form-band .sp{flex:1}
+.form-band .node-btn{border:none;background:var(--blue);color:#fff;border-radius:8px;padding:8px 16px;font-size:12.5px;font-weight:600}
+.form-band .node-btn:hover{background:var(--blue-d)}
+.form-card{border:1px solid var(--line);border-radius:12px;background:#fff;padding:16px 18px;margin-bottom:12px}
+.form-card .fc-hd{display:flex;align-items:center;gap:9px;margin-bottom:14px;font-size:13.5px;font-weight:600;color:#1f2937}
+.form-card .fc-hd .ic{width:26px;height:26px;border:1px solid #bfdbfe;background:#eff6ff;border-radius:7px;color:var(--blue);display:flex;align-items:center;justify-content:center;font-size:13px}
+.form-card .fc-hd .tip{font-size:11px;color:var(--sub);font-weight:400}
+.form-flex{display:flex;gap:22px;align-items:flex-start}
+/* 左：PDF 表单预览（缩略图） */
+.pdf-prev{width:196px;flex-shrink:0;position:relative;border:1px solid #dfe4f0;border-radius:6px;background:#fff;box-shadow:0 2px 10px rgba(15,23,42,.1);cursor:pointer;overflow:hidden;transition:.15s}
+.pdf-prev:hover{box-shadow:0 4px 18px rgba(30,50,90,.2);transform:translateY(-1px)}
+.pdf-page{padding:10px 10px 14px;background:#fff}
+.pp-title{font-size:8px;font-weight:700;color:#1d4ed8;text-align:center;margin-bottom:6px;letter-spacing:.5px}
+.pp-meta{display:grid;grid-template-columns:34px 1fr;gap:2px 4px;margin-bottom:6px}
+.pp-meta .k{font-size:6.5px;color:#64748b;background:#f1f5f9;padding:1.5px 3px;border:1px solid #e2e8f0;white-space:nowrap}
+.pp-meta .v{font-size:6.5px;color:#334155;border:1px solid #e2e8f0;padding:1.5px 3px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.pp-sec{font-size:6.5px;font-weight:700;color:#1d4ed8;border-left:2px solid var(--blue);padding-left:3px;margin:6px 0 3px}
+.pp-lines .l{height:4px;border-radius:2px;background:#e8edf5;margin-bottom:3px}
+.pp-lines .l.s{width:72%}
+.pp-lines .l.m{width:88%}
+.pp-tbl{border:1px solid #dbe3ee;border-radius:2px;overflow:hidden}
+.pp-tbl .tr{display:flex;border-bottom:1px solid #e8edf5}
+.pp-tbl .tr:last-child{border-bottom:none}
+.pp-tbl .tr .c1{width:34%;background:#eff6ff;font-size:6px;color:#1e40af;padding:2px 3px;border-right:1px solid #dbe3ee;white-space:nowrap}
+.pp-tbl .tr .c2{flex:1;font-size:6px;color:#334155;padding:2px 3px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.pp-tbl .tr.hit .c2{color:#15803d;font-weight:600}
+.pdf-tag{position:absolute;right:8px;bottom:8px;background:rgba(255,255,255,.94);border:1px solid var(--line);border-radius:5px;font-size:10.5px;color:#5b6475;padding:3px 8px;box-shadow:0 1px 4px rgba(15,23,42,.12)}
+/* 右：需求基本信息 */
+.req-info{flex:1;min-width:0}
+.req-info .ri-hd{font-size:13px;font-weight:600;margin-bottom:12px}
+.ri-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px 28px}
+.ri-f .k{font-size:11.5px;color:#8a93a5;margin-bottom:5px}
+.ri-f .v{font-size:12.5px;color:#1f2937;font-weight:600;line-height:1.5}
+.ri-f .v.dash{color:#aeb5c3;font-weight:400}
+.ri-f .v.reqtext{color:#1d4ed8;background:#f5f9ff;border:1px solid #e0ecff;border-radius:6px;padding:7px 9px;font-weight:500;font-size:11.5px;line-height:1.7}
+.form-foot{display:flex;justify-content:center;gap:12px;border-top:1px solid #f0f2f7;padding-top:14px;margin-top:16px}
+.form-foot button{border:1px solid #dfe4f0;background:#fff;border-radius:8px;padding:8px 16px;font-size:12.5px;color:#374151;display:inline-flex;align-items:center;gap:6px}
+.form-foot button:hover{border-color:#a9c4ff;color:var(--blue)}
+.form-foot button.ai{border:none;background:var(--blue);color:#fff;font-weight:600}
+.form-foot button.ai:hover{background:var(--blue-d);color:#fff}
+/* 工程师逐项评估 */
+.eval-tbl th{background:#f8fafc;color:#64748b;font-weight:600;padding:9px 12px;border-bottom:1px solid #e2e8f0;text-align:left;font-size:12px;white-space:nowrap}
+.eval-tbl td{padding:9px 12px;border-bottom:1px solid #f1f5f9;color:#334155;font-size:12px;vertical-align:top;line-height:1.6}
+.eval-tbl .item{font-weight:600;color:#1e293b;white-space:nowrap}
+.eval-tbl .gap{color:#b45309}
+.verdict{display:flex;align-items:flex-start;gap:12px;border-radius:9px;padding:12px 14px;font-size:12.5px;line-height:1.8;margin-top:12px}
+.verdict.ok{background:#f0fdf4;border:1px solid #bbf7d0;color:#15803d}
+.verdict.warn{background:var(--warn-bg);border:1px solid #f5e0b0;color:#b45309}
+.verdict b{font-weight:700}
+.src-bar{margin:10px 0;font-size:11px;color:#4b5563;background:#f5f9ff;border:1px solid #e0ecff;border-radius:6px;padding:7px 10px;line-height:1.7}
+.src-bar b{color:var(--blue)}
+
+/* ---------- 第2/3步：审批 ---------- */
+.ap-layout{display:flex;gap:12px;align-items:flex-start}
+.ap-main{flex:1;min-width:0}
+.ap-side{width:280px;flex-shrink:0}
+.tl{position:relative;padding-left:18px}
+.tl::before{content:"";position:absolute;left:5px;top:6px;bottom:6px;width:1.5px;background:#e4e8f2}
+.tl-item{position:relative;padding-bottom:14px}
+.tl-item:last-child{padding-bottom:0}
+.tl-item::before{content:"";position:absolute;left:-17px;top:4px;width:9px;height:9px;border-radius:50%;background:#fff;border:2px solid #cbd5e1}
+.tl-item.on::before{background:var(--blue);border-color:var(--blue);box-shadow:0 0 0 3px rgba(37,99,235,.15)}
+.tl-item.done::before{background:#22c55e;border-color:#22c55e}
+.tl-item .who{font-size:12px;font-weight:600;color:#334155}
+.tl-item .when{font-size:10.5px;color:#94a3b8;margin-left:6px}
+.tl-item .what{font-size:11.5px;color:#64748b;margin-top:3px;line-height:1.7}
+.ap-role{display:flex;align-items:center;gap:10px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:9px;padding:9px 13px;margin-bottom:12px;font-size:12px;color:#1e40af}
+.ap-role b{font-weight:700}
+.ap-fields{display:grid;grid-template-columns:1fr 1fr;gap:10px 16px}
+.ap-f label{display:block;font-size:11.5px;color:#5b6475;margin-bottom:6px}
+.ap-f label .req{color:var(--red)}
+.ap-f input,.ap-f textarea,.ap-f select{width:100%;border:1px solid #e2e6f0;border-radius:6px;padding:8px 10px;font-size:12px;color:#334155;background:#fff;font-family:inherit}
+.ap-f textarea{height:70px;resize:vertical;line-height:1.7}
+.ap-f input:focus,.ap-f textarea:focus,.ap-f select:focus{outline:none;border-color:#a9c4ff}
+.radio-row{display:flex;gap:8px}
+.radio-chip{flex:1;border:1px solid #dfe4f0;border-radius:7px;padding:8px 10px;font-size:12px;color:#5b6475;text-align:center;cursor:pointer;background:#fff}
+.radio-chip.on-yes{border-color:#22c55e;background:#f0fdf4;color:#15803d;font-weight:600}
+.radio-chip.on-no{border-color:#dc2626;background:#fef2f2;color:#dc2626;font-weight:600}
+.kv{font-size:11.5px;color:#5b6475;line-height:1.8}
+.kv b{color:#334155}
+
+/* ---------- 第4步：成本测算 ---------- */
+.cost-cards{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px}
+.cstat{flex:1;min-width:130px;background:#f8fafc;border:1px solid var(--line);border-radius:10px;padding:10px 14px;display:flex;flex-direction:column-reverse;align-items:flex-start;gap:3px}
+.cstat .v{font-size:20px;font-weight:700;color:#2563eb;font-family:Consolas,monospace;white-space:nowrap}
+.cstat .l{font-size:11px;color:#64748b;line-height:1.4;white-space:nowrap}
+.cost-tbl th{background:#f8fafc;color:#64748b;font-weight:600;padding:9px 12px;border-bottom:1px solid #e2e8f0;text-align:left;font-size:12px;white-space:nowrap}
+.cost-tbl td{padding:9px 12px;border-bottom:1px solid #f1f5f9;color:#334155;font-size:12px;vertical-align:middle}
+.cost-tbl tr.sum-row td{background:#f5f9ff;font-weight:600;border-top:1px solid #bfdbfe}
+.cost-tbl tr.cus-row td{background:#fcfbff}
+.cm{display:inline-flex;gap:4px;margin-right:14px;white-space:nowrap;font-size:11.5px}
+.cm .k{color:#94a3b8}.cm .n{color:#2563eb;font-family:Consolas,monospace;font-weight:600}
+.cus-tag{background:#f5f3ff;color:#6d28d9;font-size:10.5px;border-radius:4px;padding:1px 7px;display:inline-block;white-space:nowrap}
+.rebtn{border:1px solid #93c5fd;background:#fff;color:#2563eb;border-radius:14px;padding:3px 14px;font-size:11.5px;cursor:pointer}
+.rebtn:hover{background:#eff6ff}
+.cost-tbl tr.cost-grp>td{background:#f8fafc;font-weight:600;color:#334155;cursor:pointer}
+.cost-tbl tr.cost-grp:hover>td{background:#eef2f7}
+.i-lv{font-size:10px;border-radius:4px;padding:1px 6px;font-weight:600;display:inline-block;margin-right:8px;white-space:nowrap}
+.i-lv.L1{background:#eff6ff;color:#2563eb}.i-lv.L2{background:#ecfdf5;color:#059669}
+.i-lv.L3{background:#e0f2fe;color:#0284c7}.i-lv.L4{background:#f1f5f9;color:#64748b}
+.i-lv.RD{background:#f5f3ff;color:#7c3aed}
+.i-tg{display:inline-block;width:16px;cursor:pointer;color:#94a3b8;font-size:10px;user-select:none;text-align:center;vertical-align:middle}
+.i-tg:hover{color:#2563eb}.i-sp{display:inline-block;width:16px}
+.cname{font-weight:500;color:#1e293b}
+.ccode{color:#94a3b8;font-size:11px;margin-left:8px;font-family:Consolas,monospace}
+.grp-cnt{display:inline-block;margin-left:8px;background:#e2e8f0;color:#64748b;font-size:10px;border-radius:9px;padding:1px 7px;font-weight:600}
+.grp-note{color:#94a3b8;font-size:11px}
+
+/* ---------- 第5步：评估结果 ---------- */
+.quote{padding:26px 34px 30px;background:#fff;border:1px solid var(--line);border-radius:10px;max-width:900px;margin:0 auto}
+.q-title{text-align:center;font-size:20px;font-weight:700;letter-spacing:4px;margin-bottom:6px}
+.q-sub{text-align:center;font-size:11px;color:#8a93a5;margin-bottom:20px}
+.q-sec{font-size:12px;font-weight:700;color:#1d4ed8;border-left:3px solid var(--blue);padding-left:8px;margin:18px 0 9px}
+.q-meta{display:grid;grid-template-columns:repeat(4,1fr);gap:7px 14px;font-size:11.5px;color:#5b6475}
+.q-meta b{color:#334155}
+.q-total{text-align:right;font-size:13px;margin-top:12px}
+.q-total b{font-size:19px;color:var(--blue-d)}
+.q-foot{margin-top:24px;border-top:1px dashed #dfe4f0;padding-top:12px;font-size:10.5px;color:#a0a8b8;line-height:1.8}
+
+/* ---------- 弹窗 ---------- */
+.mask{position:fixed;inset:0;background:rgba(15,23,42,.45);display:none;align-items:center;justify-content:center;z-index:50}
+.mask.on{display:flex}
+.modal{background:#fff;border-radius:12px;width:780px;max-width:92vw;max-height:86vh;overflow:auto;box-shadow:0 20px 60px rgba(15,23,42,.3)}
+.m-hd{display:flex;align-items:center;gap:10px;padding:14px 18px;border-bottom:1px solid var(--line);position:sticky;top:0;background:#fff;z-index:1}
+.m-hd h4{font-size:14px;color:#0f172a;margin:0}
+.m-hd .x{margin-left:auto;border:none;background:#f1f5f9;color:#6482b0;width:26px;height:26px;border-radius:8px;cursor:pointer;font-size:13px}
+.m-hd .x:hover{background:#e2e8f0;color:#0f172a}
+.m-bd{padding:16px 20px 20px}
+.m-sec{font-size:12px;font-weight:600;color:#0f172a;margin:12px 0 8px}
+.m-tbl{width:100%;border-collapse:collapse;font-size:11.5px}
+.m-tbl th{background:#f8fafc;color:#64748b;padding:7px 10px;border-bottom:1px solid #e2e8f0;text-align:left;white-space:nowrap}
+.m-tbl td{padding:7px 10px;border-bottom:1px solid #f1f5f9;color:#334155;vertical-align:top}
+.m-tbl .num{text-align:right;font-family:Consolas,monospace}
+.m-tbl .fml{color:#64748b;font-family:Consolas,monospace;font-size:11px}
+.m-kv{display:grid;grid-template-columns:repeat(4,1fr);gap:8px 18px;font-size:11.5px;color:#64748b;margin-bottom:14px}
+.m-kv b{color:#0f172a}
+.m-sum{background:#f5f9ff;border:1px solid #bfdbfe;border-radius:8px;padding:10px 14px;margin-top:12px;font-size:12px;color:#334155;line-height:2}
+.m-sum b{font-family:Consolas,monospace;color:#2563eb;font-size:13px}
+.m-note{font-size:10.5px;color:#a0a8b8;margin-top:10px}
+/* 成本表行可点击（与非定制版一致） */
+.cost-tbl tbody tr{cursor:pointer}
+.cost-tbl tbody tr:hover td{background:#f0f6ff}
+</style>
+</head>
+<body>
+<!-- ============ 定制技术确认工作台 ============ -->
+<div class="ws" id="ws">
+  <div class="topbar">
+    <span class="brand">✦ 技术确认 <span class="ai">AI</span></span>
+    <select class="mini-sel" id="region">
+      <option value="CN" selected>中国目录</option>
+      <option value="EU">欧洲目录</option>
+      <option value="GL">全球目录</option>
+    </select>
+    <span class="proj">定制需求：<b>CUS-20261129-017 乘用车定制电芯项目</b> · 关联销售目录 <span class="code">S-BAT-PACK-GEN2-001</span></span>
+    <span class="modelinfo">数据源：S模型（已确认）+ 定制诉求</span>
+    <span class="link" onclick="location.href='智能体主入口.html'">返回主入口</span>
+  </div>
+
+  <div class="main">
+    <div class="rail">
+      <div class="ic on" title="定制技术确认">✦</div>
+      <div class="ic" title="新建会话" onclick="toast('演示模式：新建会话')">＋</div>
+      <div class="ic" title="历史报价" onclick="toast('演示模式：历史报价')">◷</div>
+      <div class="sp"></div>
+      <div class="ic" title="产品目录" onclick="toast('演示模式：产品目录')">☰</div>
+    </div>
+
+    <div class="chat">
+      <div class="chat-hd"><span class="dot"></span>技术确认会话 · 定制选配</div>
+      <div class="msgs" id="msgs"></div>
+      <div class="ops" id="ops"></div>
+      <div class="composer">
+        <textarea id="ask" placeholder="补充定制要求或追问，例如：循环寿命 DOE 到什么程度？"></textarea>
+        <button class="snd" title="发送" onclick="sendAsk()">➤</button>
+      </div>
+      <div class="chat-tip">演示模式 · 定制项价格为示例数据，正式报价以定制开发评审结论为准</div>
+    </div>
+
+    <div class="work">
+      <div class="steps" id="steps"></div>
+      <div class="workbody" id="body"></div>
+      <div class="statusbar">
+        <span style="width:6px;height:6px;border-radius:50%;background:var(--blue);display:inline-block"></span>
+        <span id="stInfo">正在查看第 1 步「技术工程师评估」</span>
+        <span class="sp"></span>
+        <span id="stCfg"></span>
+        <button class="ghost" id="btnPrev" onclick="prev()">← 上一步</button>
+        <button class="primary" id="btnNext" onclick="next()">下一步：研发主管审批 →</button>
+      </div>
+    </div>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+
+<!-- 完整表单弹窗 -->
+<div class="mask" id="mask" onclick="if(event.target===this)closeModal()">
+  <div class="modal">
+    <div class="m-hd"><h4>📄 定制电芯技术评估需求表（CUS-20261129-017）</h4><button class="x" onclick="closeModal()">✕</button></div>
+    <div class="m-bd" id="modalBody"></div>
+  </div>
+</div>
+
+<script>
+/* ==================== 定制诉求（真实需求输入） ==================== */
+const CUSTOM_DEMAND='半固态电芯 + 硅碳负极体系，单体能量密度 ≥350Wh/kg，支持 4C 快充（20%-80% ≤15min），循环寿命 ≥2000 次 @80%SOH，工作温域 -30℃~60℃。';
+
+/* 表单字段（照截图「需求基本信息」两列模式） */
+const FORM_FIELDS=[
+  ['需求编号','CUS-20261129-017'],['需求类型','定制开发（电芯体系）'],
+  ['项目名称','乘用车定制电芯项目'],['关联商机','BJD202611813'],
+  ['产品名称','乘用车动力电池包（定制电芯）'],['型号 / 盒型','—'],
+  ['关联销售目录','S-BAT-PACK-GEN2-001'],['现有平台基线','LFP / NCM（液态体系）'],
+  ['报价数量','5,000（台/套）'],['目标交期','2027-06'],
+  ['定制诉求',CUSTOM_DEMAND],['需求状态','待技术评估']
+];
+
+/* 技术工程师逐项评估（对照 S/B 模型现有平台能力） */
+const EVAL_ITEMS=[
+  {item:'电芯体系',req:'半固态电芯 + 硅碳负极',base:'现有 LFP/NCM 液态体系（CELL-LFP-200Ah / CELL-NCM-150Ah）',gap:'超出现有体系，需新电化学体系定制开发',st:'dev',stTxt:'需定制开发',plan:'启动定制电芯 ECR 立项，电解质半固态化 + 硅碳负极导入，预计开发周期 14 个月'},
+  {item:'单体能量密度',req:'≥350Wh/kg',base:'NCM 单体约 260Wh/kg',gap:'超出现有上限约 35%',st:'dev',stTxt:'需定制开发',plan:'硅碳负极（掺混比 ≥15%）+ 高镍正极 + 半固态电解质联合提升，DPA 可行性仿真先行'},
+  {item:'快充能力',req:'4C（20%-80% ≤15min）',base:'现有 NCM 支持 2C 快充',gap:'倍率提升 1 倍，产热加剧',st:'warn',stTxt:'有条件满足',plan:'硅碳负极动力学有利；须匹配液冷 + 导热垫加强，热仿真通过后锁定'},
+  {item:'循环寿命',req:'≥2000 次 @80%SOH',base:'NCM 现有约 1500 次 @80%SOH',gap:'半固态+硅碳界面衰减风险待验证',st:'warn',stTxt:'需验证',plan:'85% DOE 加速循环 + 60℃ 高温存储联动验证，节点卡在 EVT2'},
+  {item:'工作温域',req:'-30℃ ~ 60℃',base:'现有 -20℃ ~ 55℃（依赖低温加热 + 液冷）',gap:'低温下限下探 10℃、高温上限上探 5℃',st:'ok',stTxt:'满足',plan:'选配「低温加热 + 液冷组件」（S-COL-LIQ-002 / 低温加热功能），低温自加热策略复用现有 BMS'},
+  {item:'安全与认证',req:'新体系按新电芯认证',base:'现有体系证书不覆盖半固态',gap:'需重新认证',st:'warn',stTxt:'需验证',plan:'按新电芯走 GB 38031 / IEC 62619 / UN38.3 全项认证，随 ECA 范围控制'}
+];
+
+/* 审批流（角色 · 权限） */
+const FLOW=[
+  {k:'tech',role:'技术工程师',name:'张工（技术工程师）',node:'技术工程师评估',desc:'对照 S/B 模型平台能力逐项评估，输出可行性结论'},
+  {k:'rd',  role:'研发主管',  name:'李博（研发主管）',  node:'研发主管审批',desc:'技术路线与开发资源评审，决定是否立项 ECR'},
+  {k:'cus', role:'研发工程师',  name:'张工（研发工程师）',  node:'技术定制',desc:'维护定制 BOM（编码 / 挂载 / 数量 / 单价）并上传规格书、图纸、DVP 等文件'}
+];
+
+const LABOR_RATE=80.00,OH_RATE=105.00,PROFIT=0.22,TAX=0.13;
+/* 定制 BOM（第 3 步技术定制维护：仅实物定制件，费用摊销不进 BOM） */
+const CUS_BOM=[
+  {code:'S-MOD-CUST-001',name:'定制电芯模组（半固态+硅碳）',lv:'L3',parent:'S-MOD-SYS-002 电芯模组系统',type:'定制',qty:1,unit:0,make:'自制',files:['MOD-CUST-001 总成图纸 v0.1.dwg','定制模组装配工艺卡.xlsx'],note:'虚拟装配层，成本由子件汇总'},
+  {code:'CELL-SS-SIC-350',name:'半固态硅碳定制电芯单体 350Wh/kg',lv:'L4',parent:'S-MOD-CUST-001 定制电芯模组',type:'定制',qty:48,unit:683.33,make:'自制',files:['电芯规格书 SPEC-SS-SIC-350 v0.3.pdf','材料清单 BOM-CELL-SS.xlsx'],note:'含半固态电解质 + 硅碳负极材料增量'},
+  {code:'HEAT-PTC-LIQ-002',name:'低温加热组件',lv:'L4',parent:'TMS-SYS-002 热管理系统',type:'选配复用',qty:1,unit:215.00,make:'采购',files:[],note:'复用现有选配件，命中低温加热'},
+  {code:'PLATE-LIQ-002',name:'液冷板组件',lv:'L4',parent:'S-COL-LIQ-002 液冷组件',type:'选配复用',qty:3,unit:227.24,make:'自制',files:['液冷板图纸 PLATE-LIQ-002.dwg'],note:'复用现有选配件，命中液冷'}
+];
+
+let state={step:1,region:'CN',
+  tech:{done:false,by:'',at:'',conclusion:'有条件可行'},
+  rd:{done:false,opinion:'技术路线可行：硅碳负极已有中试线基础，半固态电解质与材料院联合开发。同意立项，按 EVT2 卡循环寿命验证节点；4C 快充热仿真结论作为 DPA 出口条件。',extra:'1. 同步发起 ECR（关联工程变更模块）\n2. 定制电芯产线兼容性评估 12-20 前给出'},
+  cus:{done:false,at:''},
+  opinionRd:''};
+let msgs=[];
+
+/* ==================== 通用 ==================== */
+function toast(m){const e=document.getElementById('toast');e.textContent=m;e.classList.add('show');clearTimeout(toast._t);toast._t=setTimeout(()=>e.classList.remove('show'),2200)}
+function pesc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}
+function f2(x){return Number(x).toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2})}
+function pushMsg(html,cls){msgs.push({html,cls:cls||'ai'});renderMsgs()}
+function renderMsgs(){const el=document.getElementById('msgs');el.innerHTML=msgs.map(m=>`<div class="msg ${m.cls}">${m.html}</div>`).join('');el.scrollTop=el.scrollHeight}
+function sendAsk(){const t=document.getElementById('ask').value.trim();if(!t)return;document.getElementById('ask').value='';pushMsg(pesc(t),'bubble');
+  setTimeout(()=>{pushMsg('已收到补充信息，将并入技术评估记录。<br><span class="hint">定制评估以表单 + 逐项评估结论为权威口径，聊天仅作过程留痕。</span>')},260)}
+/* ==================== 完整 B 模型实例（固定 + 选定选配 + 定制，第 4 步按此测算） ==================== */
+/* 叶子节点: type buy 仅材料 / make 含 材料+人工+制造费用+加工费; src 标记数据来源 */
+const INST_TREE={code:'BAT-PACK-GEN2-001',name:'乘用车二代电池包',lv:'L1',src:'固定',children:[
+  {code:'MOD-SYS-002',name:'电芯模组系统',lv:'L2',src:'固定',children:[
+    {code:'S-MOD-CUST-001',name:'定制电芯模组（半固态+硅碳）',lv:'L3',src:'定制',children:[
+      {code:'CELL-SS-SIC-350',name:'半固态硅碳定制电芯单体 350Wh/kg',lv:'L4',src:'定制',qty:48,type:'make',mat:580.00,loss:5,h:0.25,proc:[['电芯叠片+半固态注液',28.08]]},
+      {code:'END-PLATE-CUST-001',name:'定制模组端板',lv:'L4',src:'定制',qty:2,type:'make',mat:42.00,loss:3,h:0.05,proc:[['端板冲压+喷涂',4.20]]},
+      {code:'PAD-TC-CUST-001',name:'定制导热硅胶垫',lv:'L4',src:'定制',qty:4,type:'buy',mat:18.50,loss:0}
+    ]}]},
+  {code:'BUS-SYS-002',name:'汇流排系统',lv:'L2',src:'固定',children:[
+    {code:'BUS-MAIN-002',name:'主汇流排总成',lv:'L3',src:'固定',children:[
+      {code:'BUS-POS-002',name:'总正铜排',lv:'L4',src:'固定',qty:1,type:'make',mat:96.00,loss:2,h:0.12,proc:[['铜排折弯+镀锡',12.50]]},
+      {code:'BUS-NEG-002',name:'总负铜排',lv:'L4',src:'固定',qty:1,type:'make',mat:88.00,loss:2,h:0.12,proc:[['铜排折弯+镀锡',12.50]]},
+      {code:'SUPPORT-INS-002',name:'高压绝缘支撑柱',lv:'L4',src:'固定',qty:8,type:'make',mat:9.20,loss:4,h:0.03,proc:[['绝缘柱车削',2.10]]}
+    ]}]},
+  {code:'TMS-SYS-002',name:'热管理系统',lv:'L2',src:'固定',children:[
+    {code:'S-COL-LIQ-002',name:'液冷组件',lv:'L3',src:'选定',children:[
+      {code:'PLATE-LIQ-002',name:'液冷板',lv:'L4',src:'选定',qty:3,type:'make',mat:156.00,loss:4,h:0.20,proc:[['液冷板钎焊+检漏',28.00]]},
+      {code:'PUMP-ELEC-002',name:'电子水泵',lv:'L4',src:'选定',qty:1,type:'buy',mat:198.00,loss:0},
+      {code:'BRACKET-PUMP-002',name:'水泵支架',lv:'L4',src:'固定',qty:2,type:'make',mat:14.50,loss:4,h:0.03,proc:[['支架冲压+喷涂',2.80]]},
+      {code:'HEATSINK-AL-001',name:'散热片',lv:'L4',src:'固定',qty:1,type:'make',mat:64.00,loss:3,h:0.15,proc:[['散热片挤型+CNC',18.00]]}
+    ]},
+    {code:'HEAT-PTC-LIQ-002',name:'PTC加热器（低温加热）',lv:'L4',src:'选定',qty:1,type:'buy',mat:215.00,loss:0}]},
+  {code:'PDU-SYS-002',name:'高压配电系统',lv:'L2',src:'固定',children:[
+    {code:'FUSE-MAIN-SET-002',name:'主熔断器组件',lv:'L3',src:'固定',children:[
+      {code:'FUSE-800A-002',name:'主熔断器 800A',lv:'L4',src:'固定',qty:1,type:'buy',mat:54.00,loss:0}]},
+    {code:'CONTACTOR-SET-002',name:'高压接触器组件',lv:'L3',src:'固定',children:[
+      {code:'CONT-800V-002',name:'高压接触器 800V',lv:'L4',src:'固定',qty:2,type:'buy',mat:126.00,loss:0}]},
+    {code:'PRECHARGE-SET-002',name:'预充回路组件',lv:'L3',src:'固定',children:[
+      {code:'RELAY-PRE-002',name:'预充继电器',lv:'L4',src:'固定',qty:1,type:'buy',mat:36.00,loss:0},
+      {code:'RES-PRE-002',name:'预充电阻',lv:'L4',src:'固定',qty:1,type:'buy',mat:22.00,loss:0}]},
+    {code:'MSD-002',name:'手动维修开关',lv:'L4',src:'固定',qty:1,type:'buy',mat:68.00,loss:0},
+    {code:'PDU-UPPER-002',name:'PDU上壳体',lv:'L4',src:'固定',qty:1,type:'make',mat:52.00,loss:4,h:0.06,proc:[['上壳体钣金+喷涂',8.60]]}]},
+  {code:'BMS-SYS-002',name:'电池管理系统',lv:'L2',src:'固定',children:[
+    {code:'BMS-MASTER-002',name:'BMS主控',lv:'L3',src:'固定',children:[
+      {code:'PCB-MASTER-002',name:'主控板',lv:'L4',src:'固定',qty:1,type:'make',mat:118.00,loss:2,h:0.10,proc:[['SMT贴片+AOI',16.00]]},
+      {code:'NTC-10K-002',name:'温度传感器 NTC',lv:'L4',src:'固定',qty:24,type:'buy',mat:8.50,loss:0}]}]},
+  {code:'BOX-SYS-002',name:'箱体结构系统',lv:'L2',src:'固定',children:[
+    {code:'BOX-BOTTOM-002',name:'下箱体总成',lv:'L3',src:'固定',children:[
+      {code:'BOX-BOT-S-002',name:'小型下箱体（100kWh）',lv:'L4',src:'选定',qty:1,type:'make',mat:285.00,loss:3,h:0.45,proc:[['下箱体焊装+气密检测',36.00]]}]},
+    {code:'BOX-TOP-002',name:'上箱盖',lv:'L4',src:'固定',qty:1,type:'make',mat:118.00,loss:4,h:0.18,proc:[['上盖冲压+喷涂',12.00]]}]},
+  {code:'FIRE-SYS-002',name:'消防抑制系统',lv:'L2',src:'选定',children:[
+    {code:'FIRE-AEROSOL-002',name:'气溶胶发生器',lv:'L4',src:'选定',qty:1,type:'buy',mat:176.00,loss:0},
+    {code:'FIRE-CTRL-002',name:'消防控制器',lv:'L4',src:'固定',qty:1,type:'buy',mat:152.00,loss:0}]},
+  {code:'AUX-SYS-002',name:'低压辅件系统',lv:'L2',src:'固定',children:[
+    {code:'WIRE-LOW-002',name:'低压线束',lv:'L4',src:'固定',qty:1,type:'make',mat:64.00,loss:2,h:0.22,proc:[['线束下线+压接+装配',10.00]]},
+    {code:'FASTENER-KIT-002',name:'标准紧固件包',lv:'L4',src:'固定',qty:1,type:'buy',mat:26.00,loss:0},
+    {code:'MOD-5G-002',name:'5G通讯模块',lv:'L4',src:'选定',qty:1,type:'buy',mat:145.00,loss:0}]}
+]};
+function instLeaves(){const out=[];(function w(n){if(!n.children||!n.children.length){out.push(n);return}n.children.forEach(w)})(INST_TREE);return out}
+function calcLeaf(n){
+  const loss=n.loss||0;
+  const mat=n.mat*(1+loss/100);
+  const labor=n.type==='make'?n.h*LABOR_RATE:0;
+  const oh=n.type==='make'?n.h*OH_RATE:0;
+  const proc=n.type==='make'?(n.proc||[]).reduce((s,x)=>s+x[1],0):0;
+  const unit=mat+labor+oh+proc;
+  return {mat,labor,oh,proc,unit,sub:unit*n.qty};
+}
+function costCalc(){
+  const leaves=instLeaves();
+  const T=leaves.reduce((a,n)=>{const c=calcLeaf(n);
+    return {mat:a.mat+c.mat*n.qty,labor:a.labor+c.labor*n.qty,oh:a.oh+c.oh*n.qty,proc:a.proc+c.proc*n.qty,sum:a.sum+c.sub}},
+    {mat:0,labor:0,oh:0,proc:0,sum:0});
+  T.parts=leaves.length;
+  T.price=T.sum*(1+PROFIT);
+  T.tax=T.price*(1+TAX);
+  T.total=T.tax*5000;
+  return T;
+}
+function fileCnt(){return CUS_BOM.reduce((a,r)=>a+r.files.length,0)}
+function pillOf(st){return st==='ok'?'<span class="pill ok">满足</span>':st==='dev'?'<span class="pill dev">需定制开发</span>':'<span class="pill cus">需验证</span>'}
+
+function initMsgs(){
+  msgs=[];
+  pushMsg('<span class="hd">定制技术确认智能体已就绪</span><br>已载入定制诉求与 S 模型目录 <span class="k">S-BAT-PACK-GEN2-001</span>。<br><span class="dim">· 5 步流程：技术工程师评估 → 研发主管审批 → 技术定制（维护定制 BOM / 上传文件）→ 成本测算 → 输出评估结果<br>· 定制诉求：<span class="k">半固态电芯 + 硅碳负极 / ≥350Wh/kg / 4C 快充 / ≥2000 次@80%SOH / -30~60℃</span></span>','think');
+  pushMsg('当前节点：<span class="r">技术工程师评估</span>。已按截图模式载入「定制评估需求表单」，请逐项评估后提交研发主管审批。');
+}
+
+/* ==================== 步骤条 / 会话操作 ==================== */
+const STEP_NAMES=['技术工程师评估','研发主管审批','技术定制','成本测算','输出评估结果'];
+function renderSteps(){
+  document.getElementById('steps').innerHTML=STEP_NAMES.map((n,i)=>{
+    const k=i+1,cls=k===state.step?'on':(k<state.step?'done':'');
+    return (i?'<span class="line"></span>':'')+`<div class="stp ${cls}" onclick="goto(${k})"><span class="n">${k<state.step?'✓':k}</span>${n}</div>`;
+  }).join('');
+}
+function renderOps(){
+  const map={
+    1:`<button class="pri" onclick="confirmTech()">✔ 确认及审核</button><button onclick="rejectTech()">× 驳回</button>`,
+    2:state.rd.done?`<button class="pri" onclick="next()">转交技术定制 →</button><button onclick="resetRd()">撤回审批</button>`
+      :`<button class="pri" onclick="doRd('yes')">✔ 审批通过</button><button onclick="doRd('no')">× 驳回</button>`,
+    3:state.cus.done?`<button class="pri" onclick="next()">进入成本测算 →</button><button onclick="undoCus()">撤回提交</button>`
+      :`<button class="pri" onclick="confirmCus()">✔ 完成定制并提交</button><button onclick="saveDraft()">保存草稿</button>`,
+    4:`<button onclick="prev()">← 返回技术定制</button><button onclick="recalc()">按最新口径重算</button><button class="pri" onclick="next()">输出评估结果 →</button>`,
+    5:`<button onclick="prev()">← 返回成本测算</button><button onclick="exportResult()">导出评估结果(Word)</button><button onclick="createEcr()">发起 ECR 立项</button><button class="pri" onclick="archive()">归档评估结果</button>`
+  };
+  document.getElementById('ops').innerHTML=map[state.step];
+}
+function goto(k){if(k>state.step&&!canPass(k-1))return;state.step=k;render()}
+function canPass(k){
+  if(k===1&&!state.tech.done){toast('请先完成技术工程师评估并提交');return false}
+  if(k===2&&!state.rd.done){toast('研发主管尚未审批');return false}
+  if(k===3&&!state.cus.done){toast('请先完成定制 BOM 维护并提交');return false}
+  return true;
+}
+function next(){if(state.step>=5)return;if(!canPass(state.step))return;state.step++;render();
+  const hint={2:'研发主管审批已就绪，请在审批卡给出结论。',3:'技术定制节点：维护定制 BOM 并上传文件，完成后提交成本测算。',4:'已进入成本测算，基于完整 B 模型实例（定制 + 选定选配 + 固定）汇总。',5:'评估结果已生成，可导出或发起 ECR 立项。'}[state.step];
+  if(hint)pushMsg(hint);}
+function prev(){if(state.step>1){state.step--;render()}}
+
+/* ==================== 第1步：技术工程师评估（照截图模式） ==================== */
+function formField(k,v,cls){
+  const isReq=k==='定制诉求';
+  return `<div class="ri-f"><div class="k">${k}</div><div class="v ${cls||(isReq?'reqtext':'')}">${v}</div></div>`;
+}
+function pdfThumbHTML(){
+  const rows=FORM_FIELDS.filter(([k])=>!['定制诉求','需求状态'].includes(k)).slice(0,9)
+    .map(([k,v])=>`<div class="tr"><div class="c1">${k}</div><div class="c2">${pesc(v)}</div></div>`).join('');
+  return `<div class="pdf-page">
+    <div class="pp-title">定制电芯技术评估需求表（HF）</div>
+    <div class="pp-meta">
+      <div class="k">需求编号</div><div class="v">CUS-20261129-017</div>
+      <div class="k">项目名称</div><div class="v">乘用车定制电芯项目</div>
+      <div class="k">关联目录</div><div class="v">S-BAT-PACK-GEN2-001</div>
+    </div>
+    <div class="pp-sec">一、定制诉求</div>
+    <div class="pp-lines"><div class="l m"></div><div class="l"></div><div class="l s"></div></div>
+    <div class="pp-sec">二、技术指标</div>
+    <div class="pp-tbl">
+      <div class="tr hit"><div class="c1">能量密度</div><div class="c2">≥350Wh/kg</div></div>
+      <div class="tr hit"><div class="c1">快充</div><div class="c2">4C · 20%-80% ≤15min</div></div>
+      <div class="tr"><div class="c1">循环寿命</div><div class="c2">≥2000次 @80%SOH</div></div>
+      <div class="tr"><div class="c1">工作温域</div><div class="c2">-30℃ ~ 60℃</div></div>
+    </div>
+    <div class="pp-sec">三、交付与认证</div>
+    <div class="pp-lines"><div class="l m"></div><div class="l s"></div></div>
+  </div>`;
+}
+function openModal(html){document.getElementById('modalBody').innerHTML=html;document.getElementById('mask').classList.add('on')}
+function closeModal(){document.getElementById('mask').classList.remove('on')}
+function openForm(){
+  const fields=FORM_FIELDS.map(([k,v])=>`<div class="ri-f"><div class="k">${k}</div><div class="v ${k==='定制诉求'?'reqtext':''}">${v}</div></div>`).join('');
+  openModal(`<div class="ri-grid" style="grid-template-columns:1fr 1fr">${fields}</div>
+  <div class="m-sec">附件与来源</div>
+  <table class="m-tbl"><thead><tr><th>来源</th><th>说明</th></tr></thead><tbody>
+  <tr><td>需求文档</td><td>定制诉求原文（用户依赖权威值）：${pesc(CUSTOM_DEMAND)}</td></tr>
+  <tr><td>S 模型目录</td><td>S-BAT-PACK-GEN2-001（已确认），定制电芯模组 S-MOD-定制 挂载定制开发项</td></tr>
+  <tr><td>推荐项</td><td>报价数量 / 目标交期（商务补充，用户依赖权威值）</td></tr>
+  </tbody></table>
+  <div class="m-note">演示模式：PDF 下载与表单编辑占位。</div>`);
+}
+function downloadPdf(){toast('演示模式：PDF 下载占位')}
+function aiCheck(){
+  pushMsg('<span class="r">⚡ AI 检查完成</span><br>· 表单必填项完整（12/12）<br>· 能量密度 ≥350Wh/kg 与现有 NCM 平台差距约 35%，已标记<span class="k">需定制开发</span><br>· 4C 快充与自然冷却规则冲突，已按规则强制命中<span class="k">液冷</span><br>· 循环寿命与温域建议绑定 DOE 验证节点<br><span class="hint">结论：可进入工程师逐项评估。</span>');
+  toast('AI 检查完成，未发现缺失必填项');
+}
+function evalRowsHTML(){
+  return EVAL_ITEMS.map(e=>`<tr><td class="item">${e.item}</td><td>${pesc(e.req)}</td><td>${pesc(e.base)}</td><td class="gap">${pesc(e.gap)}</td><td>${pillOf(e.st)}</td><td>${pesc(e.plan)}</td></tr>`).join('');
+}
+function evalReviewHTML(){
+  return `<div class="card"><div class="ch"><h3>需求与评估回顾</h3><span class="d">第 1 步技术工程师评估内容（只读）</span><span class="sp"></span><span class="pill ok">已通过</span></div><div class="cb">
+    <div class="src-bar"><b>定制诉求（用户依赖权威值）：</b>${pesc(CUSTOM_DEMAND)}<br>关联销售目录 <b>S-BAT-PACK-GEN2-001</b> 乘用车二代电池包 · 报价数量 5,000 台 · 目标交期 2027-06</div>
+    <table class="eval-tbl"><thead><tr><th style="width:96px">定制项</th><th style="width:170px">需求要求</th><th style="width:190px">现有平台能力</th><th style="width:170px">差距</th><th style="width:88px">评估结论</th><th>技术方案</th></tr></thead><tbody>${evalRowsHTML()}</tbody></table>
+    <div class="verdict warn"><b>评估结论：有条件可行</b><span>半固态 + 硅碳负极体系需启动定制电芯开发（ECR 立项，周期约 14 个月）；4C 快充须液冷匹配；循环寿命与温域以 DOE 验证为放行节点；满足项复用现有选配（低温加热 + 液冷组件）。</span></div>
+  </div></div>`;
+}
+function stepTech(){
+  const st=state.tech.done?'<span class="st">已通过</span>':'<span class="st wait">评估中</span>';
+  const rows=evalRowsHTML();
+  return `<div class="form-band">
+    <span class="t">定制评估需求</span>${st}<span class="sp"></span>
+  </div>
+  <div class="form-card">
+    <div class="fc-hd"><span class="ic">📄</span>定制评估需求表单<span class="tip">（点击查看详情）</span></div>
+    <div class="form-flex">
+      <div class="pdf-prev" onclick="openForm()" title="点击查看完整表单">${pdfThumbHTML()}<span class="pdf-tag">PDF 表单预览</span></div>
+      <div class="req-info">
+        <div class="ri-hd">需求基本信息</div>
+        <div class="ri-grid">${FORM_FIELDS.map(([k,v])=>formField(k,pesc(v))).join('')}</div>
+      </div>
+    </div>
+    <div class="form-foot">
+      <button onclick="openForm()">◉ 查看完整表单</button>
+      <button onclick="downloadPdf()">↓ 下载 PDF</button>
+      <button class="ai" onclick="aiCheck()">⚡ AI 检查</button>
+    </div>
+  </div>
+  <div class="card">
+    <div class="ch"><h3>技术工程师 · 逐项评估</h3><span class="d">对照 S/B 模型现有平台能力（LFP / NCM 液态体系）</span><span class="sp"></span><span class="d">评估人：张工 · ${state.tech.at||'待提交'}</span></div>
+    <div class="cb">
+      <div class="src-bar">数据来源：<b>定制诉求（用户依赖权威值）</b> + <b>S 模型平台能力（S-BAT-PACK-GEN2-001 现状）</b> + 推荐（开发周期 / 验证节点，工程师依赖权威值）</div>
+      <table class="eval-tbl"><thead><tr><th style="width:96px">定制项</th><th style="width:170px">需求要求</th><th style="width:190px">现有平台能力</th><th style="width:170px">差距</th><th style="width:88px">评估结论</th><th>技术方案</th></tr></thead><tbody>${rows}</tbody></table>
+      <div class="verdict warn"><b>评估结论：${state.tech.done?pesc(state.tech.conclusion):'待评估'}</b>
+        <span>技术可行（有条件）——半固态 + 硅碳负极体系需启动定制电芯开发（ECR 立项，周期约 14 个月）；4C 快充须液冷匹配；循环寿命与温域以 DOE 验证为放行节点。满足项复用现有选配（低温加热 + 液冷组件）。</span></div>
+    </div>
+  </div>`;
+}
+function submitTech(){
+  state.tech.done=true;state.tech.by='张工';state.tech.at='2026-11-29 22:45';
+}
+function confirmTech(){
+  submitTech();state.step=2;render();
+  pushMsg('<span class="r">✔ 技术工程师评估已确认</span><br>结论：<span class="k">有条件可行</span>，已流转至研发主管审批。<span class="hint">审批页顶部可查看「需求与评估回顾」。</span>');
+  toast('已确认，流转研发主管审批');
+}
+function rejectTech(){pushMsg('本次技术确认已<span style="color:var(--red);font-weight:600">驳回</span>，可在左侧补充定制要求后重新确认。');toast('已驳回（演示）')}
+
+/* ==================== 第3步：技术定制（研发工程师维护定制 BOM + 上传文件） ==================== */
+function cusPill(t){return t==='定制'?'<span class="pill dev">定制</span>':'<span class="pill info">选配复用</span>'}
+function updCus(i,f,v){CUS_BOM[i][f]=(f==='qty')?(parseInt(v,10)||0):(parseFloat(v)||0)}
+function delCusRow(i){CUS_BOM.splice(i,1);render();toast('已删除定制件 '+CUS_BOM.length)}
+function addCusRow(){CUS_BOM.push({code:'CUS-NEW-'+String(Date.now()).slice(-4),name:'新定制件',lv:'L4',parent:'S-MOD-CUST-001 定制电芯模组',type:'定制',qty:1,unit:0,make:'自制',files:[],note:''});render();toast('已新增定制件，请填写编码 / 数量 / 单价')}
+function uploadCusFile(i){CUS_BOM[i].files.push('上传文件-'+CUS_BOM[i].code+'-'+(CUS_BOM[i].files.length+1)+'.pdf');render();toast('已上传并关联到 '+CUS_BOM[i].code)}
+function delCusFile(i,fi){CUS_BOM[i].files.splice(fi,1);render();toast('已移除关联文件')}
+function saveDraft(){toast('定制 BOM 已保存为草稿（演示）')}
+function confirmCus(){
+  state.cus.done=true;state.cus.at='2026-11-29 23:10';state.step=4;render();
+  pushMsg('<span class="r">✔ 技术定制已提交</span><br>定制 BOM <span class="k">'+CUS_BOM.length+'</span> 项 / 关联文件 <span class="k">'+fileCnt()+'</span> 个，已并入完整 B 模型实例，进入成本测算。<span class="hint">成本测算按固定 + 选定选配 + 定制件统一汇总材料 / 人工 / 制造费用 / 加工费。</span>');
+  toast('技术定制已提交，进入成本测算');
+}
+function undoCus(){state.cus.done=false;render();toast('已撤回提交，可继续维护')}
+function stepCus(){
+  const f=FLOW[2],done=state.cus.done;
+  const rows=CUS_BOM.map((r,i)=>`<tr class="cus-row">
+    <td><span class="code">${r.code}</span></td>
+    <td><span class="i-lv ${r.lv}">${r.lv}</span>${r.name}</td>
+    <td style="font-size:11px;color:#64748b">${r.parent}</td>
+    <td>${cusPill(r.type)}</td>
+    <td style="width:64px"><input type="number" value="${r.qty}" ${done?'readonly':''} onchange="updCus(${i},'qty',this.value)" style="width:56px;border:1px solid #e2e6f0;border-radius:4px;padding:4px 6px;font-size:11.5px;font-family:Consolas,monospace"></td>
+    <td style="width:64px">${r.make}</td>
+    <td style="width:96px"><input type="number" step="0.01" value="${r.unit}" ${done?'readonly':''} onchange="updCus(${i},'unit',this.value)" style="width:88px;border:1px solid #e2e6f0;border-radius:4px;padding:4px 6px;font-size:11.5px;font-family:Consolas,monospace;text-align:right"></td>
+    <td class="num" style="font-weight:600">¥${f2(r.qty*r.unit)}</td>
+    <td style="max-width:240px">${r.files.length?r.files.map((fl,fi)=>`<span class="pill blue" style="margin:1px 4px 1px 0;display:inline-flex;align-items:center;gap:4px">📎 ${pesc(fl)}${done?'':`<span style="cursor:pointer;color:#dc2626" onclick="delCusFile(${i},${fi})">✕</span>`}</span>`).join(''):'<span style="color:#aeb5c3;font-size:11px">未上传</span>'}${done?'':`<span class="link" style="font-size:11px" onclick="uploadCusFile(${i})">＋ 上传</span>`}</td>
+    <td style="width:40px">${done?'':`<button class="del" style="width:24px;height:24px;border:1px solid #e8ebf2;background:#f8fafc;border-radius:5px;color:#9aa3b5;cursor:pointer" onclick="delCusRow(${i})" title="删除本行">🗑</button>`}</td>
+  </tr>`).join('');
+  return `<div class="ap-role">当前节点：<b>技术定制</b> · 维护人 <b>${f.name}</b>（研发工程师）· 维护定制 BOM 并上传关联文件，数据直接支撑下一步成本测算</div>
+  <div class="card"><div class="ch"><h3>定制 BOM 维护</h3><span class="d">挂载于 100% BOM（S-BAT-PACK-GEN2-001）· 可编辑数量 / 单价，小计实时计算</span><span class="sp"></span>
+    <span class="d">定制件 <b style="color:#6d28d9">${CUS_BOM.filter(r=>r.type==='定制').length}</b> · 选配复用 <b style="color:#1d4ed8">${CUS_BOM.filter(r=>r.type!=='定制').length}</b> · 文件 <b>${fileCnt()}</b> 个</span>
+    <button class="btn" onclick="addCusRow()" ${done?'disabled style="opacity:.5"':''}>＋ 新增定制件</button></div><div class="cb">
+    <div class="src-bar">维护依据：<b>第 1 步技术评估结论</b>（半固态 + 硅碳负极体系 / ECR 立项）+ <b>研发主管审批要求</b>（EVT2 卡 DOE、DPA 出口热仿真）+ S/B 模型现有选配件复用</div>
+    <div style="overflow:auto"><table class="eval-tbl"><thead><tr><th style="width:130px">节点编码</th><th style="width:200px">名称</th><th style="width:160px">挂载父节点</th><th style="width:76px">类型</th><th style="width:64px">数量</th><th style="width:64px">属性</th><th style="width:96px">单价(元)</th><th style="width:100px">单台小计(元)</th><th>关联文件</th><th style="width:40px">操作</th></tr></thead><tbody>${rows}</tbody></table></div>
+    <div class="verdict ${done?'ok':'warn'}"><b>${done?'定制 BOM 已提交':'定制 BOM 待提交'}</b><span>${done?`已于 ${state.cus.at} 提交，定制件已并入完整 B 模型实例，由下一步成本测算按材料 / 人工 / 制造费用 / 加工费汇总。`:'维护完成后点击「完成定制并提交」，定制件将并入完整 B 模型实例，由下一步成本测算统一汇总。'}</span></div>
+  </div></div>
+  <div class="card"><div class="ch"><h3>文件清单</h3><span class="d">规格书 / 图纸 / 工艺卡 / ECR / DVP 等，随定制 BOM 行关联</span></div><div class="cb">
+    <div class="kv">${CUS_BOM.filter(r=>r.files.length).map(r=>`<div><b class="code">${r.code}</b>：${r.files.map(pesc).join(' · ')}</div>`).join('')||'暂无文件'}</div>
+  </div></div>`;
+}
+/* ==================== 第2/3步：审批 / 技术定制 ==================== */
+function stepRd(){
+  const done=state.rd.done;
+  const f=FLOW[1];
+  return `${evalReviewHTML()}<div class="ap-role">当前节点：<b>研发主管审批</b> · 审批人 <b>${f.name}</b> · 你拥有本节点审批权限</div>
+  <div class="card"><div class="ch"><h3>审批表单</h3><span class="d">研发维度 · 技术路线与开发资源</span></div><div class="cb">
+      <div class="ap-fields">
+        <div class="ap-f"><label>审批结论 <span class="req">*</span></label>
+          <div class="radio-row">
+            <div class="radio-chip ${done?'on-yes':''}" onclick="${done?'toast(\'已通过，如需修改请先撤回\')':'doRd(\'yes\')'}">✔ 通过</div>
+            <div class="radio-chip" onclick="toast('演示模式：驳回将退回技术工程师重新评估')">× 驳回</div>
+          </div></div>
+        <div class="ap-f"><label>关联定制项</label><input value="半固态电芯+硅碳负极体系 / ≥350Wh/kg / 4C 快充（只读）" readonly style="background:#f8fafc;color:#64748b"></div>
+        <div class="ap-f" style="grid-column:1/3"><label>审批意见</label><textarea ${done?'readonly':''} oninput="state.opinionRd=this.value">${pesc(state.rd.opinion)}</textarea></div>
+        <div class="ap-f" style="grid-column:1/3"><label>附加要求（随单流转）</label><textarea ${done?'readonly':''} oninput="state.rd.extra=this.value">${pesc(state.rd.extra)}</textarea></div>
+      </div>
+      <div class="verdict ${done?'ok':'warn'}">${done?`<b>研发主管已通过</b><span>审批人 ${f.name} · 同意立项 ECR，循环寿命 DOE 节点卡 EVT2，4C 热仿真作为 DPA 出口条件。</span>`:`<b>待审批</b><span>请审阅第 1 步技术工程师逐项评估结论后给出审批意见。</span>`}</div>
+    </div></div>`;
+}
+function doRd(v){
+  if(v==='no'){pushMsg('研发主管<span style="color:var(--red);font-weight:600">驳回</span>：退回技术工程师重新评估。');state.tech.done=false;state.step=1;render();toast('已驳回，退回技术工程师');return}
+  state.rd.done=true;state.opinionRd=state.rd.opinion;render();
+  pushMsg('<span class="r">✔ 研发主管审批通过</span><br>'+pesc(state.rd.opinion).replace(/\n/g,'<br>')+'<span class="hint">附加要求：'+pesc(state.rd.extra).replace(/\n/g,' · ')+'</span>');
+  toast('研发主管已通过，流转技术定制');
+}
+function resetRd(){state.rd.done=false;render();toast('已撤回研发主管审批')}
+
+/* ==================== 第4步：成本测算（基于完整 B 模型实例：固定 + 选定选配 + 定制） ==================== */
+function recalc(){render();toast('已按最新口径重算')}
+function costToggle(c){window._costOpen[c]=(window._costOpen[c]===false);render()}
+function costRowHTML(n,depth){
+  const byCode=window._costByCode||{};
+  const hasKids=n.children&&n.children.length;
+  const open=window._costOpen[n.code]!==false;
+  const pad=10+depth*20;
+  const lv=n.src==='定制'?'RD':n.lv;
+  if(hasKids){
+    let cnt=0,sub=0;
+    (function agg(m){if(!m.children||!m.children.length){const c=byCode[m.code];if(c){cnt++;sub+=c.sub}return}m.children.forEach(agg)})(n);
+    let out='<tr class="cost-grp" onclick="costToggle(\''+n.code+'\')"><td style="padding-left:'+pad+'px">'+(hasKids?'<span class="i-tg" onclick="event.stopPropagation();costToggle(\''+n.code+'\')">'+(open?'▼':'▶')+'</span>':'<span class="i-sp"></span>')+'<span class="i-lv '+lv+'">'+lv+'</span><span class="cname">'+pesc(n.name)+'</span><span class="ccode">'+n.code+'</span><span class="grp-cnt">'+cnt+' 项</span></td>'+
+      '<td class="num">—</td><td><span class="grp-note">'+lv+' 分组 · 含 '+cnt+' 个叶子零件</span></td>'+
+      '<td class="num">—</td><td class="num" style="font-weight:600">'+f2(sub)+'</td></tr>';
+    if(open)n.children.forEach(c=>out+=costRowHTML(c,depth+1));
+    return out;
+  }
+  const c=calcLeaf(n);
+  const cm=n.type==='buy'
+    ?`<span class="cm"><span class="k">材料</span><span class="n">${f2(c.mat)}</span></span>`
+    :`<span class="cm"><span class="k">材料</span><span class="n">${f2(c.mat)}</span></span><span class="cm"><span class="k">人工</span><span class="n gray">${f2(c.labor)}</span></span><span class="cm"><span class="k">制造费用</span><span class="n gray">${f2(c.oh)}</span></span><span class="cm"><span class="k">加工费</span><span class="n gray">${f2(c.proc)}</span></span>`;
+  const srcTag=n.src==='定制'?'<span class="cus-tag">定制</span> ':n.src==='选定'?'<span class="pill info" style="margin-right:6px">选定</span> ':'';
+  return '<tr onclick="openCostDetail(\''+n.code+'\')"'+(n.src==='定制'?' class="cus-row"':'')+'><td style="padding-left:'+pad+'px"><span class="i-sp"></span><span class="i-lv '+lv+'">'+lv+'</span><span class="cname">'+srcTag+pesc(n.name)+'</span><span class="ccode">'+n.code+'</span></td>'+
+    '<td class="num">× '+n.qty+'</td><td>'+cm+'</td><td class="num">'+f2(c.unit)+'</td>'+
+    '<td class="num" style="font-weight:600">'+f2(c.sub)+'</td></tr>';
+}
+function stepCost(){
+  const cc=costCalc();
+  window._costByCode={};instLeaves().forEach(n=>window._costByCode[n.code]=calcLeaf(n));
+  if(!window._costOpen)window._costOpen={};
+  const cusCnt=instLeaves().filter(n=>n.src==='定制').length,selCnt=instLeaves().filter(n=>n.src==='选定').length;
+  return `<div class="sheader"><h2>成本测算</h2><span class="sub">基于完整 B 模型实例（定制 ${cusCnt} 件 + 选定选配 ${selCnt} 件 + 固定件）共 ${cc.parts} 个零件测算 · 按 L1 成品 → L2 系统 → L3 组件 → L4 零件层级展示，分组行小计自动汇总 · 点击 ▼ 折叠 / 展开，点击零件行查看单件成本计算明细</span></div>
+  <div class="cost-cards">
+    <div class="cstat"><span class="v">${cc.parts}</span><span class="l">个零件<br>已测算</span></div>
+    <div class="cstat"><span class="v">${f2(cc.sum)}</span><span class="l">零件成本合计<br>元 / 套</span></div>
+    <div class="cstat"><span class="v">${f2(cc.mat)}</span><span class="l">材料合计<br>元 / 套</span></div>
+    <div class="cstat"><span class="v">${f2(cc.labor)}</span><span class="l">人工合计<br>元 / 套</span></div>
+    <div class="cstat"><span class="v">${f2(cc.oh)}</span><span class="l">制造费用合计<br>元 / 套</span></div>
+    <div class="cstat"><span class="v">${f2(cc.proc)}</span><span class="l">加工费合计<br>元 / 套</span></div>
+  </div>
+  <div class="card"><div class="cb" style="padding-top:6px">
+    <table class="cost-tbl"><thead><tr>
+      <th>零件（L1/L2/L3/L4 层级结构）</th><th style="width:80px">每套用量</th><th>成本构成</th><th style="width:80px" class="num">单件</th><th style="width:90px" class="num">小计</th>
+    </tr></thead><tbody>
+      ${costRowHTML(INST_TREE,0)}
+    </tbody></table>
+    <div class="kv" style="margin-top:10px">· 层级与每套用量均与完整 B 模型实例同源（紫色 RD = 第 3 步技术定制维护的定制件）；分组行「小计」为其下全部叶子零件成本之和，点击分组行可折叠 / 展开，点击零件行可查看计算明细。成本构成（材料 / 人工 / 费率）为示例数据，待接成本库接口。</div>
+  </div></div>
+  <div class="mask" id="costMask" onclick="if(event.target===this)closeCostDetail()"></div>`;
+}
+function openCostDetail(code){
+  const n=instLeaves().find(x=>x.code===code);
+  if(!n)return;
+  const c=calcLeaf(n),loss=n.loss||0;
+  const rows=[];
+  rows.push({k:'材料',fml:'单耗 × 材料单价 × (1 + 损耗率)',calc:`1 × ${f2(n.mat)} × (1 + ${loss}%)`,v:c.mat});
+  if(n.type==='make'){
+    rows.push({k:'人工',fml:'单件工时 × 人工费率',calc:`${n.h} h × ${f2(LABOR_RATE)} 元/h`,v:c.labor});
+    rows.push({k:'制造费用',fml:'单件工时 × 制造费用分摊率',calc:`${n.h} h × ${f2(OH_RATE)} 元/h`,v:c.oh});
+    (n.proc||[]).forEach(p=>rows.push({k:'加工费',fml:'外协工序：'+p[0],calc:'工序单价',v:p[1]}));
+  }
+  const srcTxt=n.src==='定制'?'（第 3 步技术定制维护）':n.src==='选定'?'（选配命中）':'（固定件）';
+  const mask=document.getElementById('costMask');
+  mask.innerHTML=`<div class="modal">
+    <div class="m-hd"><h4>${pesc(n.name)} · 单件成本计算明细</h4><span class="i-code">${n.code}</span>
+      <button class="x" onclick="closeCostDetail()">✕</button></div>
+    <div class="m-bd">
+      <div class="m-kv">
+        <span>来源：<b>${n.src}${srcTxt}</b></span>
+        <span>每套用量：<b>× ${n.qty}</b></span>
+        <span>材料损耗率：<b>${loss}%</b></span>
+        <span>单件工时：<b>${n.type==='make'?n.h+' h':'—'}</b></span>
+      </div>
+      <div class="m-sec">计算明细</div>
+      <table class="m-tbl"><thead><tr><th style="width:90px">成本项</th><th>计算公式</th><th>计算过程</th><th style="width:100px" class="num">金额（元）</th></tr></thead><tbody>
+        ${rows.map(x=>`<tr><td><b>${x.k}</b></td><td class="fml">${x.fml}</td><td class="fml">${x.calc}</td><td class="num">${f2(x.v)}</td></tr>`).join('')}
+      </tbody></table>
+      <div class="m-sum">
+        单件成本 ＝ ${rows.map(x=>x.k+' '+f2(x.v)).join(' ＋ ')} ＝ <b>${f2(c.unit)} 元</b><br>
+        行小计 ＝ 单件成本 ${f2(c.unit)} × 每套用量 ${n.qty} ＝ <b>${f2(c.sub)} 元</b>
+      </div>
+      <div class="m-note">· 费率为示例数据（人工 ${f2(LABOR_RATE)} 元/h、制造费用 ${f2(OH_RATE)} 元/h），待接成本库接口后按实际费率重算。</div>
+    </div></div>`;
+  mask.classList.add('on');
+}
+function closeCostDetail(){const m=document.getElementById('costMask');if(m){m.classList.remove('on');m.innerHTML=''}}
+
+/* ==================== 第5步：输出评估结果 ==================== */
+function exportResult(){toast('演示模式：导出 Word 占位')}
+function archive(){pushMsg('<span class="r">✔ 评估结果已归档</span>（EVA20261129-001）<span class="hint">下游：工程变更模块接收 ECR 立项单。</span>');toast('已归档（演示）')}
+function createEcr(){pushMsg('已生成 <span class="k">ECR-20261129-031</span>（定制电芯开发立项）草稿，流转至工程变更模块。<span class="hint">范围：半固态电芯 + 硅碳负极体系 / 验证认证 / 产线兼容性评估。</span>');toast('ECR 立项单已创建（演示）')}
+function stepResult(){
+  const cc=costCalc();
+  return `<div class="quote">
+    <div class="q-title">定制技术评估结果单</div>
+    <div class="q-sub">单号 EVA20261129-001 · 生成时间 2026-11-29 · 需求编号 CUS-20261129-017</div>
+    <div class="q-sec">评估结论</div>
+    <div class="q-meta"><div>技术结论：<b class="hl-g">技术可行（有条件）</b></div><div>报价口径：<b>标准加成 ${(PROFIT*100).toFixed(0)}%</b></div><div>定制 BOM：<b>${CUS_BOM.length} 项已挂载 · 文件 ${fileCnt()} 个</b></div><div>立项建议：<b>发起 ECR 定制电芯开发（周期约 14 个月）</b></div></div>
+    <div class="q-sec">定制项与结论</div>
+    <table><thead><tr><th>定制项</th><th>需求要求</th><th>结论</th></tr></thead><tbody>
+      ${EVAL_ITEMS.map(e=>`<tr><td>${e.item}</td><td>${pesc(e.req)}</td><td>${pillOf(e.st)}</td></tr>`).join('')}
+    </tbody></table>
+    <div class="q-sec">审批链</div>
+    <div class="q-meta"><div>技术工程师：<b class="hl-g">张工 · 有条件可行</b></div><div>研发主管：<b class="hl-g">李博 · 通过</b></div><div>技术定制：<b class="hl-g">张工 · BOM ${CUS_BOM.length} 项 / 文件 ${fileCnt()} 个已并入完整 B 模型</b></div><div>成本测算：<b>¥${f2(cc.tax)} / 台含税</b></div></div>
+    <div class="q-sec">价格汇总</div>
+    <div class="q-meta"><div>单台成本：<b>¥${f2(cc.sum)}</b></div><div>单台报价：<b>¥${f2(cc.price)}</b></div><div>单台含税价：<b>¥${f2(cc.tax)}</b></div><div>批量总价（5,000 台）：<b>¥${f2(cc.total)}</b></div></div>
+    <div class="q-total">含税测算总价（5,000 台）：<b>¥${f2(cc.total)}</b></div>
+    <div class="q-foot">放行条件：循环寿命 DOE（85% 加速）EVT2 节点通过 · 4C 快充热仿真 DPA 出口 · 全项认证（GB 38031 / IEC 62619 / UN38.3）随 ECA 范围控制。<br>下游：ECR-20261129-031（定制电芯开发立项）→ 工程变更模块（ECR → ECN → ECA）。</div>
+  </div>`;
+}
+
+/* ==================== 渲染入口 ==================== */
+function render(){
+  renderSteps();renderOps();
+  const cc=costCalc();
+  document.getElementById('stCfg').textContent=`需求：CUS-20261129-017 · 单台含税价 ¥${f2(cc.tax)}`;
+  const nextTxt=['下一步：研发主管审批 →','下一步：技术定制 →','下一步：成本测算 →','下一步：输出评估结果 →','已完成'][state.step-1];
+  document.getElementById('btnNext').textContent=nextTxt;
+  document.getElementById('btnPrev').style.visibility=state.step===1?'hidden':'visible';
+  document.getElementById('stInfo').textContent=`正在查看第 ${state.step} 步「${STEP_NAMES[state.step-1]}」`;
+  document.getElementById('body').innerHTML=[stepTech,stepRd,stepCus,stepCost,stepResult][state.step-1]();
+}
+initMsgs();render();
+</script>
+</body>
+</html>

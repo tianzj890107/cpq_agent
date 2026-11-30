@@ -1212,16 +1212,37 @@ def _send_packaging_finance_draft(project_id: str, user: Optional[dict], *, prod
                                  note: str, target_type: str, target_role_code: str,
                                  target_user_id: str, token: str, draft: bool = True) -> IntegrationPlan:
     """内部草稿核算交接：不替人确认参数/工艺，不签 waiver，不解锁正式发布。"""
-    from . import packaging_parts, packaging_route
+    from . import packaging_match, packaging_parts, packaging_route
     requirement = store.load_requirement(project_id) or {}
-    data = requirement.get("data") or {}
+    data = packaging_match.finance_handoff_order_data(project_id, requirement)
     if data.get("industry") != "packaging":
         raise IntegrationFlowError("带缺口内部草稿交接仅支持包装项目")
     plan = load_plan(project_id)
     parts = packaging_parts.load_business_parts(project_id) or {}
+    if not parts.get("business_parts"):
+        raise IntegrationFlowError("当前项目没有包装零件清单，请先完成图纸解析。", 409)
     route = packaging_route.load_route(project_id)
-    if not parts.get("business_parts") or not route.get("built") or not route.get("steps") or route.get("stale"):
-        raise IntegrationFlowError("请先生成当前版本的包装零件清单与包装路线，不能发送空白或过期草稿")
+    if draft and (not route.get("steps") or route.get("stale")):
+        from . import packaging_demo_flow
+
+        plan = packaging_demo_flow.prepare_route(project_id, user or {}, confirmed_only=True)
+        route = packaging_route.load_route(project_id)
+        data = packaging_match.finance_handoff_order_data(project_id, requirement)
+    if not route.get("built") or not route.get("steps"):
+        raise IntegrationFlowError("当前包装路线没有有效工序，请核对已确认的零件工艺和盒型。", 409)
+    if route.get("stale"):
+        reasons = route.get("stale_reasons") or []
+        reason_text = {
+            "route_changed": "工序或估算工时已变化",
+            "part_process_changed": "零件工艺已变化",
+            "part_process_unavailable": "暂时无法读取零件工艺",
+            "requirement_changed": "需求已变化",
+            "quantity_changed": "报价数量已变化",
+            "bom_rebuilt": "包装 BOM 已变化",
+            "box_type_reconfirmed": "盒型已变化",
+        }
+        detail = "、".join(reason_text.get(reason, reason) for reason in reasons)
+        raise IntegrationFlowError(f"当前包装路线无法交接：{detail or '路线依据已变化'}。", 409)
     source_hash = str(parts.get("business_parts_hash") or "")
     confirmation_hash = str(plan.packaging_process_confirmation.get('input_hash') or '')
     if plan.finance_handoff and plan.finance_handoff.task_id:

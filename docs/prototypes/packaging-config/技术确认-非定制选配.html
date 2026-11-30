@@ -1,0 +1,1645 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>技术确认 · 非定制选配</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+:root{--blue:#2563eb;--blue-d:#1d4ed8;--blue-bg:#eaf2ff;--bg:#f4f6ff;--line:#e4e8f2;--txt:#1f2937;--sub:#8a93a5;--ok:#16a34a;--warn:#d97706;--warn-bg:#fff7e6;--red:#dc2626}
+body{font-family:"PingFang SC","Microsoft YaHei",sans-serif;color:var(--txt);background:var(--bg);font-size:13px;overflow:hidden}
+button{font-family:inherit;cursor:pointer}
+.hidden{display:none!important}
+
+/* ---------- 首屏入口（进来先看到这一页） ---------- */
+.home{height:100vh;overflow:auto;display:flex;flex-direction:column;align-items:center;padding-top:118px;background:var(--bg)}
+.home .hero{text-align:center;margin-bottom:26px}
+.home .hero h1{font-size:26px;font-weight:700;color:var(--blue);letter-spacing:.5px}
+.home .hero p{font-size:13px;color:var(--sub);margin-top:10px}
+.home .tabs{display:flex;gap:14px;margin-bottom:26px;flex-wrap:wrap;justify-content:center}
+.home .tab{border:1px solid #dfe4f0;background:#fff;border-radius:999px;padding:9px 22px;font-size:13px;color:#5b6475;cursor:pointer;display:flex;align-items:center;gap:7px;transition:.18s}
+.home .tab:hover{border-color:#a9c4ff;color:var(--blue)}
+.home .tab.on{background:var(--blue);border-color:var(--blue);color:#fff;box-shadow:0 4px 12px rgba(37,99,235,.18)}
+.home .tab svg{width:14px;height:14px}
+.home .card{width:min(840px,calc(100% - 48px));background:#fff;border:1px solid var(--line);border-radius:14px;box-shadow:0 6px 28px rgba(30,50,90,.06);padding:22px 24px 18px}
+.home .card .lead{font-size:13px;color:#3c4657;font-weight:500;margin-bottom:14px}
+.home textarea{width:100%;height:150px;border:none;outline:none;resize:none;font-family:inherit;font-size:13px;line-height:1.9;color:var(--txt)}
+.home textarea::placeholder{color:#aeb5c3}
+.home .card-foot{display:flex;align-items:center;gap:18px;border-top:1px solid #f0f2f7;padding-top:14px}
+.home .upload{display:flex;align-items:center;gap:6px;color:var(--blue);font-size:12.5px;cursor:pointer}
+.home .select-wrap{position:relative}
+.home select{appearance:none;border:1px solid #dfe4f0;border-radius:7px;padding:6px 26px 6px 10px;font-size:12.5px;color:#4b5563;background:#fff;cursor:pointer;font-family:inherit}
+.home .select-wrap::after{content:"▾";position:absolute;right:9px;top:50%;transform:translateY(-50%);color:#9aa3b5;font-size:11px;pointer-events:none}
+.home .spacer{flex:1}
+.home .count{font-size:11.5px;color:#b0b7c4}
+.home .send{width:34px;height:34px;border:none;border-radius:9px;background:var(--blue);color:#fff;display:flex;align-items:center;justify-content:center;cursor:pointer}
+.home .send:hover{background:var(--blue-d)}
+
+/* ---------- 工作台框架（与 B模型智能体 / S模型推导 一致） ---------- */
+.ws{height:100vh;display:flex;flex-direction:column;overflow:hidden;background:#fff}
+.topbar{height:48px;flex-shrink:0;border-bottom:1px solid var(--line);display:flex;align-items:center;padding:0 16px;gap:14px;background:#fff}
+.brand{display:flex;align-items:center;gap:7px;font-weight:600;color:var(--blue-d)}
+.brand .ai{background:var(--blue);color:#fff;font-size:10px;padding:1px 5px;border-radius:4px}
+.mini-sel{border:1px solid var(--line);border-radius:6px;padding:4px 8px;font-size:12px;color:#5b6475;background:#fff;font-family:inherit}
+.proj{flex:1;text-align:center;font-size:12.5px;color:#5b6475}
+.proj b{color:var(--txt);font-weight:600}
+.modelinfo{font-size:12px;color:var(--sub)}
+.link{color:var(--blue);font-size:12px;cursor:pointer}
+.main{flex:1;display:flex;min-height:0}
+.rail{width:50px;flex-shrink:0;background:#fff;border-right:1px solid var(--line);display:flex;flex-direction:column;align-items:center;padding:10px 0;gap:14px}
+.rail .ic{width:30px;height:30px;display:flex;align-items:center;justify-content:center;color:#9aa3b5;border-radius:8px;cursor:pointer}
+.rail .ic.on{background:var(--blue-bg);color:var(--blue)}
+.rail .sp{flex:1}
+.chat{width:clamp(280px,27vw,392px);flex-shrink:0;border-right:1px solid var(--line);display:flex;flex-direction:column;background:#fafbfe;min-height:0}
+.chat-hd{height:42px;flex-shrink:0;border-bottom:1px solid var(--line);display:flex;align-items:center;padding:0 15px;font-size:13px;font-weight:600;color:#3c4657;gap:6px}
+.chat-hd .dot{width:6px;height:6px;border-radius:50%;background:var(--blue)}
+.msgs{flex:1;overflow:auto;padding:14px 12px;display:flex;flex-direction:column;gap:12px}
+.msg.bubble{align-self:flex-end;background:var(--blue);color:#fff;padding:10px 12px;border-radius:10px 10px 2px 10px;font-size:12.5px;line-height:1.7;max-width:96%;word-break:break-all}
+.msg.ai{align-self:flex-start;background:#fff;border:1px solid var(--line);border-radius:10px 10px 10px 2px;padding:11px 12px;font-size:12.5px;line-height:1.75;max-width:100%}
+.msg.ai .r{color:var(--ok);font-weight:600}
+.msg.ai ul{margin:6px 0 0 14px}
+.msg.ai li{margin:3px 0;color:#4b5563}
+.msg.ai .hint{color:var(--sub);font-size:11.5px;margin-top:6px}
+.msg.think{align-self:flex-start;width:100%;background:#fff;border:1px solid var(--line);border-radius:10px 10px 10px 2px;padding:11px 12px;color:#334155;font-size:12px;line-height:1.75}
+.msg.think .hd{color:var(--blue);font-weight:600;margin-bottom:3px}
+.msg.think .k{color:var(--blue-d)}
+.msg.think .ok{color:var(--ok);font-weight:600}
+.msg.think .dim{color:#8a93a5}
+.ops{flex-shrink:0;padding:8px 12px;border-top:1px solid var(--line);background:#fff;display:flex;flex-wrap:wrap;gap:6px}
+.ops button{border:1px solid #dfe4f0;background:#fff;border-radius:6px;padding:5px 8px;font-size:11.5px;color:#5b6475}
+.ops button:hover{border-color:#a9c4ff;color:var(--blue)}
+.ops button.pri{background:var(--blue);border-color:var(--blue);color:#fff}
+.composer{flex-shrink:0;margin:0 12px 6px;border:1px solid #cddcf8;border-radius:8px;background:#fff;padding:7px 8px;display:flex;align-items:flex-end;gap:6px}
+.composer textarea{flex:1;border:none;outline:none;resize:none;height:40px;font-family:inherit;font-size:12px;line-height:1.6;color:var(--txt)}
+.composer .snd{width:26px;height:26px;border:none;border-radius:6px;background:var(--blue);color:#fff;display:flex;align-items:center;justify-content:center;flex-shrink:0}
+.chat-tip{flex-shrink:0;padding:0 12px 8px;font-size:10.5px;color:#b0b7c4;line-height:1.5}
+.work{flex:1;display:flex;flex-direction:column;min-width:0;min-height:0}
+.steps{height:54px;flex-shrink:0;border-bottom:1px solid var(--line);display:flex;align-items:center;padding:0 18px;background:#fbfcff;overflow-x:auto}
+.stp{display:flex;align-items:center;gap:7px;white-space:nowrap;cursor:pointer;color:#9aa3b5;font-size:12px}
+.stp .n{width:20px;height:20px;border-radius:50%;border:1px solid #d5dbe8;display:flex;align-items:center;justify-content:center;font-size:11px;background:#fff}
+.stp.on{color:var(--blue);font-weight:600}
+.stp.on .n{background:var(--blue);border-color:var(--blue);color:#fff}
+.stp.done{color:#5b6475}
+.stp.done .n{background:#dcfce7;border-color:#86efac;color:#15803d}
+.line{width:26px;height:1px;background:#dfe4f0;margin:0 8px;flex-shrink:0}
+.workbody{flex:1;overflow:auto;min-height:0;padding:14px 18px}
+.statusbar{height:44px;flex-shrink:0;border-top:1px solid var(--line);background:#fbfcff;display:flex;align-items:center;padding:0 16px;gap:12px;font-size:11.5px;color:#8a93a5}
+.statusbar b{color:#5b6475;font-weight:600}
+.statusbar .sp{flex:1}
+.statusbar .ghost{border:1px solid var(--line);background:#fff;border-radius:6px;padding:6px 12px;font-size:11.5px;color:#5b6475}
+.statusbar .primary{border:none;background:var(--blue);color:#fff;border-radius:6px;padding:7px 14px;font-size:11.5px}
+.btn{border:1px solid var(--line);background:#fff;border-radius:6px;padding:5px 10px;font-size:11.5px;color:#5b6475}
+.btn:hover{border-color:#a9c4ff;color:var(--blue)}
+.btn.blue{background:var(--blue);border-color:var(--blue);color:#fff}
+.btn.blue:hover{background:var(--blue-d);color:#fff}
+.sheader{display:flex;align-items:center;gap:10px;margin-bottom:12px;flex-wrap:wrap}
+.sheader h2{font-size:16px;font-weight:600}
+.sheader .sub{font-size:11.5px;color:var(--sub)}
+.card{border:1px solid var(--line);border-radius:10px;background:#fff;margin-bottom:12px;overflow:hidden}
+.card .ch{display:flex;align-items:center;gap:8px;padding:11px 14px;border-bottom:1px solid var(--line);background:#fafbfe;flex-wrap:wrap}
+.card .ch h3{font-size:13px;font-weight:600}
+.card .ch .d{font-size:11px;color:var(--sub)}
+.card .ch .sp{flex:1}
+.card .cb{padding:14px}
+table{width:100%;border-collapse:collapse;font-size:12px}
+th{text-align:left;font-weight:500;color:#8a93a5;background:#f7f9fd;padding:8px 10px;border-bottom:1px solid var(--line);white-space:nowrap}
+td{padding:8px 10px;border-bottom:1px solid #f0f2f7;vertical-align:middle}
+tr:last-child td{border-bottom:none}
+.pill{display:inline-block;font-size:10px;padding:1px 6px;border-radius:4px;border:1px solid var(--line);background:#f8fafc;color:#64748b}
+.pill.ok{background:#f0fdf4;border-color:#bbf7d0;color:#15803d}
+.pill.no{background:#fef2f2;border-color:#fecaca;color:#dc2626}
+.pill.fix{background:#f8fafc;border-color:#e2e8f0;color:#64748b}
+.pill.cus{background:#fffbeb;border-color:#fcd34d;color:#b45309}
+.pill.info{background:#eff6ff;border-color:#bfdbfe;color:#1d4ed8}
+.code{font-family:Consolas,monospace;font-size:11px;color:#8a93a5}
+
+/* ---------- 非定制报价范围提示 ---------- */
+.scope{display:flex;align-items:center;gap:10px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:9px;padding:9px 13px;margin-bottom:12px;font-size:12px;color:#1e40af}
+.scope b{font-weight:600}
+.scope .sp{flex:1}
+.scope .x{color:#b45309;font-size:11.5px}
+
+/* ---------- 第1步 选配 ---------- */
+.cfg-layout{display:flex;gap:12px;align-items:flex-start}
+.cfg-main{flex:1;min-width:0}
+.price-live{width:224px;flex-shrink:0;border:1px solid #bfdbfe;border-radius:10px;overflow:hidden;background:#fff;position:sticky;top:0}
+.price-live .hd{background:#eff6ff;padding:9px 12px;font-size:12px;font-weight:600;color:#1e40af;border-bottom:1px solid #bfdbfe}
+.price-live .bd{padding:12px}
+.pl-row{display:flex;justify-content:space-between;font-size:11.5px;color:#6b7486;margin-bottom:8px}
+.pl-row b{color:#334155;font-weight:600}
+.pl-total{border-top:1px dashed #dfe4f0;padding-top:9px;margin-top:9px}
+.pl-total .n{font-size:19px;font-weight:700;color:var(--blue-d)}
+.pl-note{font-size:10px;color:#a0a8b8;line-height:1.5;margin-top:9px}
+.fgroup{margin-bottom:16px}
+.fgroup:last-child{margin-bottom:0}
+.flabel{font-size:12px;font-weight:600;color:#334155;margin-bottom:8px;display:flex;align-items:center;gap:7px}
+.flabel .req{color:var(--red)}
+.flabel .tag{font-size:10px;color:var(--sub);font-weight:400}
+.fopts{display:flex;gap:8px;flex-wrap:wrap}
+.fopt{min-width:118px;border:1px solid #dfe4f0;border-radius:8px;background:#fff;padding:9px 11px;cursor:pointer;transition:.15s;position:relative}
+.fopt:hover{border-color:#a9c4ff}
+.fopt.on{border:2px solid var(--blue);background:#f5f9ff;padding:8px 10px}
+.fopt .v{font-size:12px;font-weight:600;color:#334155;display:flex;align-items:center;gap:6px}
+.fopt.on .v{color:var(--blue-d)}
+.fopt .dot{width:12px;height:12px;border-radius:50%;border:1px solid #cbd5e1;flex-shrink:0;display:inline-flex;align-items:center;justify-content:center}
+.fopt.on .dot{border-color:var(--blue)}
+.fopt.on .dot::after{content:"";width:6px;height:6px;border-radius:50%;background:var(--blue)}
+.fopt.sq .dot{border-radius:3px}
+.fopt.sq.on .dot::after{border-radius:1px}
+.fopt .p{font-size:10.5px;color:#8a93a5;margin-top:5px}
+.fopt .p.plus{color:var(--warn)}
+.fopt.lock{opacity:.55;cursor:not-allowed;background:#f8fafc}
+.fopt.lock .v{color:#8a93a5}
+.fopt.lock::after{content:"规则排除";position:absolute;top:-7px;right:5px;font-size:9px;background:#fee2e2;color:#b91c1c;border-radius:3px;padding:1px 4px}
+
+/* ---------- 第2步 校验 ---------- */
+.solve{display:flex;align-items:center;gap:8px;border-radius:7px;padding:9px 12px;font-size:12px;font-weight:600;margin-bottom:12px}
+.solve.ok{background:#f0fdf4;border:1px solid #bbf7d0;color:#15803d}
+.solve.warn{background:var(--warn-bg);border:1px solid #f5e0b0;color:#b45309}
+.kv{font-size:11.5px;color:#5b6475;line-height:1.8}
+.kv b{color:#334155}
+.res-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:9px}
+.res{border:1px solid var(--line);border-radius:7px;padding:9px 11px;background:#fff}
+.res .top{display:flex;align-items:center;gap:7px;font-size:11.5px;font-weight:600;color:#334155}
+.res .desc{font-size:11px;color:#8a93a5;margin-top:5px;line-height:1.6}
+
+/* ---------- 第3步 定价 ---------- */
+.num{text-align:right;font-family:Consolas,monospace}
+.hl{color:var(--blue-d);font-weight:700}
+.hl-g{color:var(--ok);font-weight:600}
+.sum-row{background:#f5f9ff;font-weight:600}
+.sum-row td{border-top:1px solid #bfdbfe}
+
+/* ---------- 第4步 报价单 ---------- */
+.quote{padding:26px 34px 30px;background:#fff;border:1px solid var(--line);border-radius:10px;max-width:900px;margin:0 auto}
+.q-title{text-align:center;font-size:20px;font-weight:700;letter-spacing:4px;color:#1f2937;margin-bottom:6px}
+.q-sub{text-align:center;font-size:11px;color:#8a93a5;margin-bottom:20px}
+.q-sec{font-size:12px;font-weight:700;color:#1d4ed8;border-left:3px solid var(--blue);padding-left:8px;margin:18px 0 9px}
+.q-meta{display:grid;grid-template-columns:repeat(4,1fr);gap:7px 14px;font-size:11.5px;color:#5b6475}
+.q-meta b{color:#334155}
+.q-total{text-align:right;font-size:13px;margin-top:12px}
+.q-total b{font-size:19px;color:var(--blue-d)}
+.q-foot{margin-top:24px;border-top:1px dashed #dfe4f0;padding-top:12px;font-size:10.5px;color:#a0a8b8;line-height:1.8}
+
+/* ---------- 第1步：确认需求配置（照截图） ---------- */
+.req-head{display:flex;align-items:center;gap:9px;margin-bottom:11px;flex-wrap:wrap}
+.req-head .role{font-size:11.5px;color:var(--ok)}
+.req-head .edit{font-size:11.5px;color:var(--blue);cursor:pointer}
+.req-card{border:1px solid #e4e8f2;border-radius:8px;background:#fff;margin-bottom:12px;overflow:hidden}
+.req-card .rh{display:flex;align-items:center;gap:8px;padding:10px 14px;background:#f8faff;border-bottom:1px solid var(--line)}
+.req-card .rh .idx{width:20px;height:20px;border-radius:5px;background:var(--blue);color:#fff;font-size:11px;font-weight:700;display:flex;align-items:center;justify-content:center;flex-shrink:0}
+.req-card .rh b{font-size:12.5px}
+.req-card .rh .tag{font-size:10px;color:#1d4ed8;background:#eff6ff;border:1px solid #bfdbfe;border-radius:4px;padding:1px 5px}
+.req-card .rh .sp{flex:1}
+.req-card .rh .caret{color:#9aa3b5;font-size:13px}
+.req-card .src{margin:10px 14px 2px;font-size:11px;color:#4b5563;background:#f5f9ff;border:1px solid #e0ecff;border-radius:5px;padding:6px 9px;line-height:1.6}
+.req-card .src b{color:var(--blue)}
+.req-fields{display:grid;grid-template-columns:1fr 1fr;gap:8px 14px;padding:10px 14px 14px}
+.req-f{display:flex;align-items:center;gap:8px;min-width:0}
+.req-f label{width:124px;flex-shrink:0;font-size:11.5px;color:#5b6475}
+.req-f input{flex:1;min-width:0;border:1px solid #e2e6f0;border-radius:5px;padding:6px 9px;font-size:11.5px;color:#334155;background:#fff;font-family:inherit}
+.req-f input:focus{outline:none;border-color:#a9c4ff}
+.req-tblwrap{padding:8px 14px 2px;overflow:auto}
+.req-tbl{width:100%;border-collapse:collapse;font-size:11px}
+.req-tbl th{background:#f7f9fd;color:#8a93a5;font-weight:500;padding:7px 6px;border:1px solid #e8ebf2;white-space:nowrap;text-align:left}
+.req-tbl td{border:1px solid #e8ebf2;padding:3px 4px}
+.req-tbl input{width:100%;border:1px solid #e8ebf2;border-radius:4px;padding:5px 6px;font-size:11px;color:#334155;background:#fff;font-family:inherit;min-width:62px}
+.req-tbl input:focus{outline:none;border-color:#a9c4ff}
+.req-tbl .del{width:24px;height:24px;border:1px solid #e8ebf2;background:#f8fafc;border-radius:5px;color:#9aa3b5;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;padding:0;transition:.15s}
+.req-tbl .del:hover{background:#fee2e2;border-color:#fecaca;color:#dc2626}
+.req-add{display:flex;align-items:center;gap:8px;padding:9px 14px 12px;font-size:11.5px;color:var(--blue);cursor:pointer}
+.req-cnt{font-size:10.5px;color:#a0a8b8;margin-left:auto}
+.req-single{padding:10px 14px 14px}
+
+/* ---------- 第2步：产品选配（照截图，图谱数据来自 S模型推导.html） ---------- */
+.pick-wrap{display:flex;gap:12px;align-items:stretch}
+.tree-panel{flex:1;min-width:0;border:1px solid #e1e7f5;border-radius:9px;background:#fff;display:flex;flex-direction:column;overflow:hidden}
+.tp-hd{display:flex;align-items:center;gap:8px;padding:10px 13px;background:#f8faff;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.tp-hd b{font-size:12.5px;color:#334155}
+.tp-hd .hint{font-size:10.5px;color:#8a93a5}
+.tp-ft{border-top:1px solid var(--line);padding:8px 13px;font-size:10.5px;color:#8a93a5;background:#fafbfe;display:flex;gap:12px}
+.tp-ft b{color:#334155}
+.tp-ft .sp{flex:1}
+.tv{position:relative;width:100%;height:100%;min-height:520px;overflow:hidden;background:#f6f8fb;background-image:radial-gradient(#dbe2ec 1px,transparent 1px);background-size:18px 18px;cursor:grab}
+.tv.panning{cursor:grabbing}
+.tv-stage{position:absolute;left:0;top:0;transform-origin:0 0}
+.tv-links{position:absolute;left:0;top:0;overflow:visible;pointer-events:none}
+.tv-links path{fill:none;stroke:#c3cddd;stroke-width:1.6}
+.tv-nodes{position:absolute;left:0;top:0}
+.tv-node{position:absolute;width:210px;min-height:60px;background:#fff;border:1.5px solid #d6dee9;border-radius:9px;padding:6px 9px 5px;cursor:pointer;box-shadow:0 1px 3px rgba(15,23,42,.06)}
+.tv-node:hover{box-shadow:0 4px 14px rgba(30,50,90,.14);border-color:#94a3b8}
+.tv-node.sel{border-color:#2563eb;box-shadow:0 0 0 3px rgba(37,99,235,.2)}
+.tv-node.st-可选{border-left:4px dashed #2563eb}
+.tv-node.st-定制{border-left:4px dashed #7c3aed;background:#fcfbff}
+.tv-node.buy{background:#fffaf5}
+.tv-node.dim{opacity:.42;filter:grayscale(1)}
+.nc-top{display:flex;align-items:center;gap:5px;height:18px}
+.lv{font-size:9px;color:#fff;border-radius:3px;padding:1px 4px;flex-shrink:0}
+.lv.l1{background:#2563eb}.lv.l2{background:#0ea5e9}.lv.l3{background:#14b8a6}.lv.l4{background:#64748b}
+.nc-name{font-size:11.5px;font-weight:600;color:#334155;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+.mk{font-size:8.5px;border-radius:3px;padding:1px 4px;white-space:nowrap;flex-shrink:0}
+.mk.opt{background:#eff6ff;color:#1d4ed8}.mk.fix{background:#ecfdf5;color:#047857}.mk.custom{background:#f5f3ff;color:#6d28d9}.mk.buy{background:#fff7ed;color:#c2410c}
+.mk.pm{background:#f1f5f9;color:#475569}
+.nc-code{font-size:9.5px;color:#94a3b8;font-family:Consolas,monospace;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nc-tags{display:flex;gap:3px;flex-wrap:wrap;margin-top:3px}
+.nc-tags .t{font-size:8.5px;padding:1px 4px;border-radius:3px;white-space:nowrap}
+.t.t-c{background:#e0e7ff;color:#4338ca}.t.t-f{background:#fef3c7;color:#92400e}.t.t-r{background:#fee2e2;color:#b91c1c}
+.tv-tg{position:absolute;width:17px;height:17px;border-radius:50%;background:#fff;border:1.5px solid #b8c4d6;color:#64748b;font-size:10px;line-height:14px;text-align:center;cursor:pointer;user-select:none;z-index:2}
+.tv-ctrl{position:absolute;right:12px;bottom:12px;display:flex;flex-direction:column;gap:4px;z-index:5}
+.tv-ctrl button{width:28px;height:28px;border-radius:7px;border:1px solid var(--line);background:#fff;cursor:pointer;color:#64748b;font-size:13px}
+.pick-side{width:330px;flex-shrink:0;display:flex;flex-direction:column;gap:9px}
+.ch-bar{border:1px solid #c7d2fe;background:#eef2ff;border-radius:8px;padding:8px 11px;font-size:10.5px;color:#475569;line-height:1.7}
+.ch-bar b{color:#1d4ed8}
+.pk-card{border:1px solid var(--line);border-radius:8px;background:#fff;padding:10px 12px}
+.pk-label{display:flex;align-items:center;gap:7px;font-size:12px;font-weight:600;color:#334155;margin-bottom:8px;flex-wrap:wrap}
+.pk-label .opt{font-size:10px;font-weight:500;color:#1d4ed8;background:#eff6ff;border:1px solid #bfdbfe;border-radius:3px;padding:1px 5px}
+.pk-label .fix{font-size:10px;font-weight:500;color:#047857;background:#ecfdf5;border:1px solid #a7f3d0;border-radius:3px;padding:1px 5px}
+.pk-opts{display:flex;gap:6px;flex-wrap:wrap}
+.pk-opt{border:1px solid #e3e8f2;border-radius:999px;background:#fff;padding:5px 10px;font-size:10.5px;color:#64748b;cursor:pointer;transition:.15s;display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
+.pk-opt:hover{border-color:#a9c4ff}
+.pk-opt.on{border-color:#f59e0b;background:#fffbeb;color:#b45309;font-weight:600}
+.pk-opt.fixedon{border-color:#a7f3d0;background:#f0fdf4;color:#047857}
+.pk-opt.approve{border-style:dashed;border-color:#c4b5fd;color:#7c3aed;background:#faf5ff}
+.ck-card{border:1px solid var(--line);border-radius:8px;background:#fff;padding:10px 12px}
+.ck-hd{display:flex;align-items:center;gap:7px;font-size:12px;font-weight:600;color:#334155;margin-bottom:8px}
+.ck-hd .ok{font-size:10px;color:#047857;background:#dcfce7;border-radius:3px;padding:1px 5px;font-weight:500}
+.ck-row{display:flex;justify-content:space-between;align-items:center;font-size:10.5px;color:#64748b;margin-top:5px}
+.ck-row b{color:#047857;font-family:Consolas,monospace;font-size:11.5px}
+.ck-row.total b{font-size:13px;color:#059669}
+
+/* ---- 展示配置实例（源自 S模型-选配页面.html 视图3） ---- */
+.i-panel{background:#fff;border:1px solid var(--line);border-radius:10px;padding:14px 16px;box-shadow:0 1px 3px rgba(15,23,42,.06);margin-bottom:12px}
+.i-panel h3{font-size:13px;font-weight:600;color:#0f172a;margin-bottom:10px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.i-panel h3 .tagline{font-size:11px;font-weight:400;color:#94a3b8}
+.i-kv{display:flex;gap:26px;flex-wrap:wrap;font-size:11.5px;color:#475569;line-height:1.9}
+.i-kv b{color:#0f172a}
+.i-vtabs{display:flex;gap:8px;margin-bottom:10px}
+.i-vt{padding:5px 14px;font-size:12px;border:1px solid #d8e0ea;background:#fff;color:#475569;border-radius:7px;cursor:pointer}
+.i-vt:hover{border-color:#94a3b8}
+.i-vt.active{background:#2563eb;border-color:#2563eb;color:#fff;font-weight:600}
+.i-pill{font-size:11px;border-radius:8px;padding:1px 8px;display:inline-block;white-space:nowrap}
+.i-p-fixed{background:#ecfdf5;color:#059669}.i-p-sel{background:#eff6ff;color:#2563eb}
+.i-p-cut{background:#f1f5f9;color:#94a3b8}.i-p-rd{background:#f5f3ff;color:#7c3aed}
+.i-p-b{background:#cffafe;color:#0e7490}
+.i-lv{font-size:10px;border-radius:4px;padding:1px 6px;font-weight:600;display:inline-block;margin-right:8px;white-space:nowrap}
+.i-lv.L1{background:#eff6ff;color:#2563eb}.i-lv.L2{background:#ecfdf5;color:#059669}
+.i-lv.L3{background:#e0f2fe;color:#0284c7}.i-lv.L4{background:#f1f5f9;color:#64748b}
+.i-lv.RD{background:#f5f3ff;color:#7c3aed}
+.i-tg{display:inline-block;width:16px;cursor:pointer;color:#94a3b8;font-size:10px;user-select:none;text-align:center;vertical-align:middle}
+.i-tg:hover{color:#2563eb}.i-sp{display:inline-block;width:16px}
+.i-code{color:#94a3b8;font-size:11px;margin-left:8px}.i-name{font-weight:500;color:#1e293b}
+.i-tblwrap{overflow:auto;max-height:560px;border:1px solid var(--line);border-radius:8px}
+.i-tbl{width:100%;border-collapse:collapse;font-size:11.5px}
+.i-tbl th{text-align:left;background:#f8fafc;color:#64748b;font-weight:600;padding:7px 10px;border-bottom:1px solid #e2e8f0;white-space:nowrap;position:sticky;top:0;z-index:1}
+.i-tbl td{padding:6px 10px;border-bottom:1px solid #f1f5f9;color:#334155;vertical-align:top}
+.i-tbl tr:hover td{background:#fafbfd}
+
+/* ---- 成本测算（按 B 模型实例零件测算） ---- */
+.cost-cards{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px}
+.cstat{flex:1;min-width:110px;background:#f8fafc;border:1px solid var(--line);border-radius:10px;padding:10px 14px;display:flex;flex-direction:column-reverse;align-items:flex-start;gap:3px}
+.cstat .v{font-size:20px;font-weight:700;color:#2563eb;font-family:Consolas,monospace;white-space:nowrap}
+.cstat .l{font-size:11px;color:#64748b;line-height:1.4;white-space:nowrap}
+.cost-tbl th{background:#f8fafc;color:#64748b;font-weight:600;padding:9px 12px;border-bottom:1px solid #e2e8f0;text-align:left;font-size:12px;white-space:nowrap}
+.cost-tbl td{padding:9px 12px;border-bottom:1px solid #f1f5f9;color:#334155;font-size:12px;vertical-align:middle}
+.cost-tbl tbody tr{cursor:pointer}
+.cost-tbl tbody tr:hover td{background:#f0f6ff}
+.cost-tbl .cname{font-weight:500;color:#1e293b}
+.cost-tbl .ccode{color:#94a3b8;font-size:11px;margin-left:8px;font-family:Consolas,monospace}
+.cm{display:inline-flex;gap:4px;margin-right:14px;white-space:nowrap;font-size:11.5px}
+.cm .k{color:#94a3b8}.cm .n{color:#2563eb;font-family:Consolas,monospace;font-weight:600}
+.cm .n.gray{color:#64748b;font-weight:400}
+.cm-buy{background:#eff6ff;color:#2563eb;font-size:10.5px;border-radius:4px;padding:1px 7px;display:inline-block;white-space:nowrap}
+.cm-make{background:#f5f3ff;color:#7c3aed;font-size:10.5px;border-radius:4px;padding:1px 7px;display:inline-block;white-space:nowrap}
+.rebtn{border:1px solid #93c5fd;background:#fff;color:#2563eb;border-radius:14px;padding:3px 14px;font-size:11.5px;cursor:pointer}
+.rebtn:hover{background:#eff6ff}
+.cost-tbl tr.cost-grp>td{background:#f8fafc;font-weight:600;color:#334155;cursor:pointer}
+.cost-tbl tr.cost-grp:hover>td{background:#eef2f7}
+.grp-cnt{display:inline-block;margin-left:8px;background:#e2e8f0;color:#64748b;font-size:10px;border-radius:9px;padding:1px 7px;font-weight:600}
+.grp-note{color:#94a3b8;font-size:11px}
+.mask{position:fixed;inset:0;background:rgba(15,23,42,.45);display:none;align-items:center;justify-content:center;z-index:50}
+.mask.on{display:flex}
+.modal{background:#fff;border-radius:12px;width:760px;max-width:92vw;max-height:86vh;overflow:auto;box-shadow:0 20px 60px rgba(15,23,42,.3)}
+.m-hd{display:flex;align-items:center;gap:10px;padding:14px 18px;border-bottom:1px solid var(--line);position:sticky;top:0;background:#fff;z-index:1}
+.m-hd h4{font-size:14px;color:#0f172a;margin:0}
+.m-hd .x{margin-left:auto;border:none;background:#f1f5f9;color:#64748b;width:26px;height:26px;border-radius:8px;cursor:pointer;font-size:13px}
+.m-hd .x:hover{background:#e2e8f0;color:#0f172a}
+.m-bd{padding:14px 18px 18px}
+.m-kv{display:grid;grid-template-columns:repeat(4,1fr);gap:8px 18px;font-size:11.5px;color:#64748b;margin-bottom:14px}
+.m-kv b{color:#0f172a}
+.m-sec{font-size:12px;font-weight:600;color:#0f172a;margin:12px 0 8px}
+.m-tbl{width:100%;border-collapse:collapse;font-size:11.5px}
+.m-tbl th{background:#f8fafc;color:#64748b;padding:7px 10px;border-bottom:1px solid #e2e8f0;text-align:left;white-space:nowrap}
+.m-tbl td{padding:7px 10px;border-bottom:1px solid #f1f5f9;color:#334155;vertical-align:top}
+.m-tbl .num{text-align:right;font-family:Consolas,monospace}
+.m-tbl .fml{color:#64748b;font-family:Consolas,monospace;font-size:11px}
+.m-sum{background:#f5f9ff;border:1px solid #bfdbfe;border-radius:8px;padding:10px 14px;margin-top:12px;font-size:12px;color:#334155;line-height:2}
+.m-sum b{font-family:Consolas,monospace;color:#2563eb;font-size:13px}
+.m-note{font-size:10.5px;color:#a0a8b8;margin-top:10px}
+</style>
+</head>
+<body>
+<!-- ============ 首屏入口（已停用：直接进入技术确认工作台） ============ -->
+<div class="home hidden" id="home">
+  <div class="hero">
+    <h1>创作无限可能，智能技术确认</h1>
+    <p>今天我能帮你做什么？</p>
+  </div>
+  <div class="tabs">
+    <div class="tab" onclick="goOther('b')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <rect x="4" y="4" width="16" height="4" rx="1"/><rect x="8" y="10" width="12" height="4" rx="1"/><rect x="12" y="16" width="8" height="4" rx="1"/>
+      </svg>B模型
+    </div>
+    <div class="tab" onclick="goOther('s')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <path d="M4 7h16M4 12h16M4 17h16"/><circle cx="9" cy="7" r="2" fill="#fff"/><circle cx="15" cy="12" r="2" fill="#fff"/><circle cx="8" cy="17" r="2" fill="#fff"/>
+      </svg>S模型
+    </div>
+    <div class="tab on">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <path d="M4 6h16v12H4z"/><path d="M8 10h8M8 14h5"/>
+      </svg>技术确认
+    </div>
+  </div>
+  <div class="card">
+    <div class="lead">请输入需求描述，或直接上传文件内容（表格、文档或图片等），帮你一键智能技术确认。</div>
+    <textarea id="homeInp" maxlength="500" placeholder="粘贴产品说明、工艺卡、BOM 清单……&#10;支持：编号层级（1 / 1.1 / 1.1.1）、缩进层级、【L2】标记；（选配：特征=值）（功能：…）（工时N分钟）；×数量、¥单价、外购"></textarea>
+    <div class="card-foot">
+      <div class="upload" onclick="toast('演示模式：文件上传占位')">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+          <path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v3h16v-3"/>
+        </svg>上传文件
+      </div>
+      <div class="select-wrap">
+        <select id="homeProd" onchange="onHomeProd()">
+          <option>电池</option>
+          <option>工商业储能一体柜</option>
+        </select>
+      </div>
+      <div class="spacer"></div>
+      <div class="count" id="homeCnt">0/500</div>
+      <div class="send" title="发送" onclick="sendHome()">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round">
+          <path d="M4 12l16-8-6 16-3-6-7-2z"/>
+        </svg>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ============ 技术确认工作台（直接进入） ============ -->
+<div class="ws" id="ws">
+  <div class="topbar">
+    <span class="brand">✦ 技术确认 <span class="ai">AI</span></span>
+    <select class="mini-sel" id="region" onchange="onRegion()">
+      <option value="CN">中国目录</option>
+      <option value="EU" selected>欧洲目录</option>
+      <option value="GL">全球目录</option>
+    </select>
+    <span class="proj">产品：<b id="prodName">BAT-PACK-GEN2-001 乘用车二代电池包</b> · 销售目录 <span class="code">S-BAT-PACK-GEN2-001</span></span>
+    <span class="modelinfo">数据源：S模型（已确认）</span>
+    <span class="link" onclick="goHome()">返回主入口</span>
+  </div>
+
+  <div class="main">
+    <div class="rail">
+      <div class="ic on" title="技术确认">✦</div>
+      <div class="ic" title="新建会话" onclick="toast('演示模式：新建会话')">＋</div>
+      <div class="ic" title="历史报价" onclick="toast('演示模式：历史报价')">◷</div>
+      <div class="sp"></div>
+      <div class="ic" title="产品目录" onclick="toast('演示模式：产品目录')">☰</div>
+    </div>
+
+    <div class="chat">
+      <div class="chat-hd"><span class="dot"></span>技术确认会话 · 非定制选配</div>
+      <div class="msgs" id="msgs"></div>
+      <div class="ops" id="ops"></div>
+      <div class="composer">
+        <textarea id="ask" placeholder="输入本次选配要求，例如：800V / NCM / 液冷 / 带消防抑制……"></textarea>
+        <button class="snd" title="发送" onclick="sendAsk()">➤</button>
+      </div>
+      <div class="chat-tip">演示模式 · 价格为企业目录示例数据，正式报价以成本库 / 目录价接口为准</div>
+    </div>
+
+    <div class="work">
+      <div class="steps" id="steps"></div>
+      <div class="workbody" id="body"></div>
+      <div class="statusbar">
+        <span class="dot" style="width:6px;height:6px;border-radius:50%;background:var(--blue);display:inline-block"></span>
+        <span id="stInfo">正在查看第 1 步「选配配置」</span>
+        <span class="sp"></span>
+        <span id="stCfg"></span>
+        <button class="ghost" id="btnPrev" onclick="prev()">← 上一步</button>
+        <button class="primary" id="btnNext" onclick="next()">下一步：规则校验 →</button>
+      </div>
+    </div>
+  </div>
+</div>
+<div class="toast" id="toast" style="position:fixed;left:50%;top:24px;transform:translateX(-50%);background:#2b3648;color:#fff;padding:10px 18px;border-radius:8px;font-size:12.5px;opacity:0;transition:.25s;pointer-events:none;z-index:99"></div>
+
+<script>
+/* ==================== 真实数据：S模型销售目录（来自 S产品.xlsx / S模型推导.html） ==================== */
+const S_PRODUCTS=[
+  {lv:'L1',c:'S-BAT-PACK-GEN2-001',n:'乘用车二代电池包',st:'固定',cond:[],rule:''},
+  {lv:'L2',c:'S-MOD-SYS-002',n:'电芯模组系统',st:'可选',cond:[],rule:''},
+  {lv:'L3',c:'S-MOD-LFP-48S',n:'LFP电芯模组',st:'可选',cond:[['电芯类型','LFP']],rule:''},
+  {lv:'L3',c:'S-MOD-NCM-60S',n:'NCM电芯模组',st:'可选',cond:[['电芯类型','NCM']],rule:''},
+  {lv:'L3',c:'S-MOD-定制',n:'定制电芯模组',st:'定制',cond:[],rule:''},
+  {lv:'L2',c:'S-BUS-SYS-002',n:'汇流排系统',st:'固定',cond:[],rule:''},
+  {lv:'L2',c:'S-TMS-SYS-002',n:'热管理系统',st:'可选',cond:[],rule:''},
+  {lv:'L3',c:'S-COL-AIR-002',n:'风冷组件',st:'可选',cond:[['冷却方式','风冷']],rule:''},
+  {lv:'L3',c:'S-COL-LIQ-002',n:'液冷组件',st:'可选',cond:[['冷却方式','液冷']],rule:''},
+  {lv:'L2',c:'S-PDU-SYS-002',n:'高压配电系统',st:'可选',cond:[],rule:''},
+  {lv:'L3',c:'S-FUSE-MAIN-SET-002',n:'主熔断器组件',st:'可选',cond:[],rule:''},
+  {lv:'L3',c:'S-CONTACTOR-SET-002',n:'高压接触器组件',st:'固定',cond:[],rule:''},
+  {lv:'L3',c:'S-PRECHARGE-SET-002',n:'预充回路组件',st:'固定',cond:[],rule:''},
+  {lv:'L3',c:'S-MSD-002',n:'手动维修开关',st:'固定',cond:[],rule:''},
+  {lv:'L3',c:'S-PDU-HOUSING-002',n:'PDU壳体总成',st:'固定',cond:[],rule:''},
+  {lv:'L2',c:'S-BMS-SYS-002',n:'电池管理系统',st:'固定',cond:[],rule:''},
+  {lv:'L2',c:'S-BOX-SYS-002',n:'箱体结构系统',st:'固定',cond:[],rule:''},
+  {lv:'L3',c:'S-BOX-BOTTOM-002',n:'下箱体总成',st:'固定',cond:[],rule:''},
+  {lv:'L4',c:'BOX-BOT-S-002',n:'小型下箱体（100kWh）',st:'可选',cond:[['电量','100kWh']],rule:'电量为100kWh使用小型下箱体'},
+  {lv:'L4',c:'BOX-BOT-M-002',n:'中型下箱体（200kWh）',st:'可选',cond:[['电量','200kWh']],rule:'电量为200kWh使用中型下箱体'},
+  {lv:'L4',c:'BOX-BOT-L-002',n:'大型下箱体（300kWh）',st:'可选',cond:[['电量','300kWh']],rule:'电量为300kWh使用大型下箱体'},
+  {lv:'L3',c:'S-BOX-TOP-002',n:'上箱盖',st:'固定',cond:[],rule:''},
+  {lv:'L2',c:'S-FIRE-SYS-002',n:'消防抑制系统',st:'固定',cond:[],rule:'NCM电芯必须配消防抑制'},
+  {lv:'L2',c:'S-AUX-SYS-002',n:'低压辅件系统',st:'固定',cond:[],rule:''}
+];
+
+/* ==================== 第2步：产品选配（S 模型真实数据，来源 S模型推导.html） ==================== */
+const S_NODES=[{"code":"S-BAT-PACK-GEN2-001","name":"乘用车二代电池包","lv":"L1","status":"固定","fold":false,"origin":"B","qty":1,"make":"自制","pmode":"ATO","func":"储存并输出电能：100–300kWh / 800V 高压平台","cond":[],"uses":[],"params":{},"rules":[],"cons":[],"mat":0,"buy":0,"supplier":"","note":"","drawing":{"no":"DWG-BAT-PACK-GEN2-001","rev":"A","files":["BAT-PACK-GEN2-001.dwg","BAT-PACK-GEN2-001.pdf","BAT-PACK-GEN2-001.step"]},"proc":[{"op":"模组入箱","wc":"总装线","min":25},{"op":"高压连接","wc":"总装线","min":15},{"op":"气密检测","wc":"气密检测","min":8},{"op":"EOL测试","wc":"EOL测试","min":12}],"custom":false,"parent":null},{"code":"S-MOD-SYS-002","name":"电芯模组系统","lv":"L2","status":"可选","fold":false,"origin":"B","qty":1,"make":"自制","pmode":"ATO","func":"储能单元：提供电量与放电功率","cond":[],"uses":["电芯类型"],"params":{},"rules":[],"cons":[{"type":"父子","value":"BAT-PACK-GEN2-001"},{"type":"数量","value":"1"}],"mat":0,"buy":0,"supplier":"","note":"","drawing":{"no":"DWG-MOD-SYS-002","rev":"A","files":["MOD-SYS-002.dwg","MOD-SYS-002.pdf","MOD-SYS-002.step"]},"proc":[{"op":"系统装配","wc":"总装线","min":10},{"op":"功能检测","wc":"EOL测试","min":4}],"custom":false,"parent":"S-BAT-PACK-GEN2-001"},{"code":"S-MOD-LFP-48S","name":"LFP电芯模组","lv":"L3","status":"可选","fold":true,"origin":"B","qty":{"feat":"电量","map":{"100kWh":3,"200kWh":6,"300kWh":9}},"make":"自制","pmode":"ATO","func":"长寿命储能（LFP）","cond":[["电芯类型","LFP"]],"uses":["电芯类型"],"params":{},"rules":[],"cons":[{"type":"父子","value":"MOD-SYS-002"}],"mat":0,"buy":0,"supplier":"","note":"","drawing":{"no":"DWG-MOD-LFP-48S","rev":"A","files":["MOD-LFP-48S.dwg","MOD-LFP-48S.pdf","MOD-LFP-48S.step"]},"proc":[{"op":"电芯分选","wc":"模组线","min":6},{"op":"模组堆叠","wc":"模组线","min":10},{"op":"极耳激光焊接","wc":"激光焊接","min":12},{"op":"模组测试","wc":"EOL测试","min":5}],"custom":false,"parent":"S-MOD-SYS-002"},{"code":"S-MOD-NCM-60S","name":"NCM电芯模组","lv":"L3","status":"可选","fold":true,"origin":"B","qty":{"feat":"电量","map":{"100kWh":3,"200kWh":6,"300kWh":9}},"make":"自制","pmode":"ATO","func":"高能量密度储能（NCM）","cond":[["电芯类型","NCM"]],"uses":["电芯类型"],"params":{},"rules":[],"cons":[{"type":"父子","value":"MOD-SYS-002"}],"mat":0,"buy":0,"supplier":"","note":"","drawing":{"no":"DWG-MOD-NCM-60S","rev":"A","files":["MOD-NCM-60S.dwg","MOD-NCM-60S.pdf","MOD-NCM-60S.step"]},"proc":[{"op":"电芯分选","wc":"模组线","min":6},{"op":"模组堆叠","wc":"模组线","min":11},{"op":"极耳激光焊接","wc":"激光焊接","min":14},{"op":"模组测试","wc":"EOL测试","min":6}],"custom":false,"parent":"S-MOD-SYS-002"},{"code":"S-MOD-定制","name":"定制电芯模组（待研发）","lv":"L3","status":"定制","fold":false,"origin":"strategy","qty":{"feat":"电量","map":{"100kWh":3,"200kWh":6,"300kWh":9}},"make":"定制","pmode":"ETO","func":"","cond":[["电芯类型","定制"]],"uses":["电芯类型"],"params":{},"rules":[],"cons":[{"type":"父子","value":"MOD-SYS-002"}],"mat":0,"buy":0,"supplier":"","note":"高端市场定制，BOM 由研发维护；成本为估算值","drawing":{"no":"DWG-MOD-CUSTOM-002","rev":"A","files":["MOD-CUSTOM-002.dwg","MOD-CUSTOM-002.pdf","MOD-CUSTOM-002.step"]},"proc":[{"op":"部件装配","wc":"总装线","min":6}],"custom":true,"parent":"S-MOD-SYS-002"},{"code":"S-BUS-SYS-002","name":"汇流排系统","lv":"L2","status":"固定","fold":true,"origin":"B","qty":1,"make":"自制","pmode":"ATO","func":"高压电流汇集与传导","cond":[],"uses":[],"params":{},"rules":[],"cons":[{"type":"父子","value":"BAT-PACK-GEN2-001"},{"type":"数量","value":"1"}],"mat":0,"buy":0,"supplier":"","note":"","drawing":{"no":"DWG-BUS-SYS-002","rev":"A","files":["BUS-SYS-002.dwg","BUS-SYS-002.pdf","BUS-SYS-002.step"]},"proc":[{"op":"系统装配","wc":"总装线","min":10},{"op":"功能检测","wc":"EOL测试","min":4}],"custom":false,"parent":"S-BAT-PACK-GEN2-001"},{"code":"S-TMS-SYS-002","name":"热管理系统","lv":"L2","status":"可选","fold":false,"origin":"B","qty":1,"make":"自制","pmode":"ATO","func":"电池温度控制（15–35℃）","cond":[],"uses":["冷却方式"],"params":{},"rules":["R3"],"cons":[{"type":"父子","value":"BAT-PACK-GEN2-001"},{"type":"数量","value":"1"}],"mat":0,"buy":0,"supplier":"","note":"","drawing":{"no":"DWG-TMS-SYS-002","rev":"A","files":["TMS-SYS-002.dwg","TMS-SYS-002.pdf","TMS-SYS-002.step"]},"proc":[{"op":"系统装配","wc":"总装线","min":10},{"op":"功能检测","wc":"EOL测试","min":4}],"custom":false,"parent":"S-BAT-PACK-GEN2-001"},{"code":"S-COL-AIR-002","name":"风冷组件","lv":"L3","status":"可选","fold":true,"origin":"B","qty":1,"make":"自制","pmode":"ATO","func":"风冷散热","cond":[["冷却方式","风冷"]],"uses":["冷却方式"],"params":{},"rules":[],"cons":[{"type":"父子","value":"TMS-SYS-002"}],"mat":0,"buy":0,"supplier":"","note":"","drawing":{"no":"DWG-COL-AIR-002","rev":"A","files":["COL-AIR-002.dwg","COL-AIR-002.pdf","COL-AIR-002.step"]},"proc":[{"op":"部件装配","wc":"总装线","min":6}],"custom":false,"parent":"S-TMS-SYS-002"},{"code":"S-COL-LIQ-002","name":"液冷组件","lv":"L3","status":"可选","fold":true,"origin":"B","qty":1,"make":"自制","pmode":"ATO","func":"液冷散热 ≥5kW","cond":[["冷却方式","液冷"]],"uses":["冷却方式"],"params":{},"rules":[],"cons":[{"type":"父子","value":"TMS-SYS-002"}],"mat":0,"buy":0,"supplier":"","note":"","drawing":{"no":"DWG-COL-LIQ-002","rev":"A","files":["COL-LIQ-002.dwg","COL-LIQ-002.pdf","COL-LIQ-002.step"]},"proc":[{"op":"部件装配","wc":"总装线","min":6}],"custom":false,"parent":"S-TMS-SYS-002"},{"code":"S-PDU-SYS-002","name":"高压配电系统","lv":"L2","status":"可选","fold":false,"origin":"B","qty":1,"make":"自制","pmode":"ATO","func":"高压分配与保护","cond":[],"uses":[],"params":{},"rules":[],"cons":[{"type":"父子","value":"BAT-PACK-GEN2-001"},{"type":"数量","value":"1"}],"mat":0,"buy":0,"supplier":"","note":"","drawing":{"no":"DWG-PDU-SYS-002","rev":"A","files":["PDU-SYS-002.dwg","PDU-SYS-002.pdf","PDU-SYS-002.step"]},"proc":[{"op":"系统装配","wc":"总装线","min":10},{"op":"功能检测","wc":"EOL测试","min":4}],"custom":false,"parent":"S-BAT-PACK-GEN2-001"},{"code":"S-FUSE-MAIN-SET-002","name":"主熔断器组件","lv":"L3","status":"可选","fold":false,"origin":"B","qty":1,"make":"自制","pmode":"ATO","func":"主回路过流保护","cond":[],"uses":["电量","电压"],"params":{},"rules":[],"cons":[{"type":"父子","value":"PDU-SYS-002"}],"mat":0,"buy":0,"supplier":"","note":"","drawing":{"no":"DWG-FUSE-MAIN-SET-002","rev":"A","files":["FUSE-MAIN-SET-002.dwg","FUSE-MAIN-SET-002.pdf","FUSE-MAIN-SET-002.step"]},"proc":[{"op":"部件装配","wc":"总装线","min":6}],"custom":false,"parent":"S-PDU-SYS-002"},{"code":"S-FUSE-150A-002","name":"主熔断器 150A","lv":"L4","status":"可选","fold":false,"origin":"B","qty":1,"make":"采购","pmode":"外购","func":"","cond":[["电压","800V"],["电量","100kWh"]],"uses":["电量","电压"],"params":{"额定电流":150},"rules":[],"cons":[{"type":"父子","value":"FUSE-MAIN-SET-002"},{"type":"参数","value":"额定电流>=电量*1000/电压"}],"mat":210,"buy":300,"supplier":"","note":"","drawing":{"no":"DWG-FUSE-150A-002","rev":"A","files":["FUSE-150A-002.dwg","FUSE-150A-002.pdf","FUSE-150A-002.step"]},"proc":[{"op":"零件加工","wc":"机加","min":4}],"custom":false,"parent":"S-FUSE-MAIN-SET-002"},{"code":"S-FUSE-250A-002","name":"主熔断器 250A","lv":"L4","status":"可选","fold":false,"origin":"B","qty":1,"make":"采购","pmode":"外购","func":"","cond":[["电压","800V"],["电量","200kWh"]],"uses":["电量","电压"],"params":{"额定电流":250},"rules":[],"cons":[{"type":"父子","value":"FUSE-MAIN-SET-002"},{"type":"参数","value":"额定电流>=电量*1000/电压"}],"mat":294,"buy":420,"supplier":"","note":"","drawing":{"no":"DWG-FUSE-250A-002","rev":"A","files":["FUSE-250A-002.dwg","FUSE-250A-002.pdf","FUSE-250A-002.step"]},"proc":[{"op":"零件加工","wc":"机加","min":4}],"custom":false,"parent":"S-FUSE-MAIN-SET-002"},{"code":"S-FUSE-400A-002","name":"主熔断器 400A","lv":"L4","status":"可选","fold":false,"origin":"B","qty":1,"make":"采购","pmode":"外购","func":"","cond":[["电压","800V"],["电量","300kWh"]],"uses":["电量","电压"],"params":{"额定电流":400},"rules":[],"cons":[{"type":"父子","value":"FUSE-MAIN-SET-002"},{"type":"参数","value":"额定电流>=电量*1000/电压"}],"mat":427,"buy":610,"supplier":"","note":"","drawing":{"no":"DWG-FUSE-400A-002","rev":"A","files":["FUSE-400A-002.dwg","FUSE-400A-002.pdf","FUSE-400A-002.step"]},"proc":[{"op":"零件加工","wc":"机加","min":4}],"custom":false,"parent":"S-FUSE-MAIN-SET-002"},{"code":"S-CONTACTOR-SET-002","name":"高压接触器组件","lv":"L3","status":"固定","fold":true,"origin":"B","qty":1,"make":"自制","pmode":"ATO","func":"高压通断控制","cond":[],"uses":["电压"],"params":{},"rules":[],"cons":[{"type":"父子","value":"PDU-SYS-002"}],"mat":0,"buy":0,"supplier":"","note":"","drawing":{"no":"DWG-CONTACTOR-SET-002","rev":"A","files":["CONTACTOR-SET-002.dwg","CONTACTOR-SET-002.pdf","CONTACTOR-SET-002.step"]},"proc":[{"op":"部件装配","wc":"总装线","min":6}],"custom":false,"parent":"S-PDU-SYS-002"},{"code":"S-PRECHARGE-SET-002","name":"预充回路组件","lv":"L3","status":"固定","fold":true,"origin":"B","qty":1,"make":"自制","pmode":"ATO","func":"上电预充、抑制冲击电流","cond":[],"uses":[],"params":{},"rules":[],"cons":[{"type":"父子","value":"PDU-SYS-002"}],"mat":0,"buy":0,"supplier":"","note":"","drawing":{"no":"DWG-PRECHARGE-SET-002","rev":"A","files":["PRECHARGE-SET-002.dwg","PRECHARGE-SET-002.pdf","PRECHARGE-SET-002.step"]},"proc":[{"op":"部件装配","wc":"总装线","min":6}],"custom":false,"parent":"S-PDU-SYS-002"},{"code":"S-MSD-002","name":"手动维修开关","lv":"L3","status":"固定","fold":false,"origin":"B","qty":1,"make":"采购","pmode":"外购","func":"","cond":[],"uses":[],"params":{},"rules":[],"cons":[{"type":"父子","value":"PDU-SYS-002"}],"mat":266,"buy":380,"supplier":"泰科电子","note":"","drawing":{"no":"DWG-MSD-002","rev":"A","files":["MSD-002.dwg","MSD-002.pdf","MSD-002.step"]},"proc":[{"op":"部件装配","wc":"总装线","min":6}],"custom":false,"parent":"S-PDU-SYS-002"},{"code":"S-PDU-HOUSING-002","name":"PDU壳体总成","lv":"L3","status":"固定","fold":true,"origin":"B","qty":1,"make":"自制","pmode":"ATO","func":"","cond":[],"uses":[],"params":{},"rules":[],"cons":[{"type":"父子","value":"PDU-SYS-002"}],"mat":0,"buy":0,"supplier":"","note":"","drawing":{"no":"DWG-PDU-HOUSING-002","rev":"A","files":["PDU-HOUSING-002.dwg","PDU-HOUSING-002.pdf","PDU-HOUSING-002.step"]},"proc":[{"op":"部件装配","wc":"总装线","min":6}],"custom":false,"parent":"S-PDU-SYS-002"},{"code":"S-BMS-SYS-002","name":"电池管理系统","lv":"L2","status":"固定","fold":true,"origin":"B","qty":1,"make":"自制","pmode":"ATO","func":"状态监测、均衡与安全管理","cond":[],"uses":[],"params":{},"rules":[],"cons":[{"type":"父子","value":"BAT-PACK-GEN2-001"},{"type":"数量","value":"1"}],"mat":0,"buy":0,"supplier":"","note":"","drawing":{"no":"DWG-BMS-SYS-002","rev":"A","files":["BMS-SYS-002.dwg","BMS-SYS-002.pdf","BMS-SYS-002.step"]},"proc":[{"op":"系统装配","wc":"总装线","min":10},{"op":"功能检测","wc":"EOL测试","min":4}],"custom":false,"parent":"S-BAT-PACK-GEN2-001"},{"code":"S-BOX-SYS-002","name":"箱体结构系统","lv":"L2","status":"可选","fold":false,"origin":"B","qty":1,"make":"自制","pmode":"ATO","func":"结构承载与 IP67 防护","cond":[],"uses":[],"params":{},"rules":[],"cons":[{"type":"父子","value":"BAT-PACK-GEN2-001"},{"type":"数量","value":"1"}],"mat":0,"buy":0,"supplier":"","note":"","drawing":{"no":"DWG-BOX-SYS-002","rev":"A","files":["BOX-SYS-002.dwg","BOX-SYS-002.pdf","BOX-SYS-002.step"]},"proc":[{"op":"系统装配","wc":"总装线","min":10},{"op":"功能检测","wc":"EOL测试","min":4}],"custom":false,"parent":"S-BAT-PACK-GEN2-001"},{"code":"S-BOX-BOTTOM-002","name":"下箱体总成","lv":"L3","status":"可选","fold":false,"origin":"B","qty":1,"make":"自制","pmode":"ATO","func":"承载电池模组","cond":[],"uses":["电量"],"params":{},"rules":[],"cons":[{"type":"父子","value":"BOX-SYS-002"}],"mat":0,"buy":0,"supplier":"","note":"","drawing":{"no":"DWG-BOX-BOTTOM-002","rev":"A","files":["BOX-BOTTOM-002.dwg","BOX-BOTTOM-002.pdf","BOX-BOTTOM-002.step"]},"proc":[{"op":"部件装配","wc":"总装线","min":6}],"custom":false,"parent":"S-BOX-SYS-002"},{"code":"BOX-BOT-S-002","name":"小型下箱体（100kWh）","lv":"L4","status":"可选","fold":false,"origin":"B","qty":1,"make":"自制","pmode":"MTS","func":"","cond":[["电量","100kWh"]],"uses":["电量"],"params":{},"rules":["R4"],"cons":[{"type":"父子","value":"BOX-BOTTOM-002"}],"mat":900,"buy":1450,"supplier":"","note":"","drawing":{"no":"DWG-BOX-BOT-S-002","rev":"A","files":["BOX-BOT-S-002.dwg","BOX-BOT-S-002.pdf","BOX-BOT-S-002.step"]},"proc":[{"op":"冲压","wc":"冲压","min":12},{"op":"激光拼焊","wc":"激光焊接","min":25},{"op":"电泳涂装","wc":"涂装","min":15}],"custom":false,"parent":"S-BOX-BOTTOM-002"},{"code":"BOX-BOT-M-002","name":"中型下箱体（200kWh）","lv":"L4","status":"可选","fold":false,"origin":"B","qty":1,"make":"自制","pmode":"MTS","func":"","cond":[["电量","200kWh"]],"uses":["电量"],"params":{},"rules":["R5"],"cons":[{"type":"父子","value":"BOX-BOTTOM-002"}],"mat":1300,"buy":1980,"supplier":"","note":"","drawing":{"no":"DWG-BOX-BOT-M-002","rev":"A","files":["BOX-BOT-M-002.dwg","BOX-BOT-M-002.pdf","BOX-BOT-M-002.step"]},"proc":[{"op":"冲压","wc":"冲压","min":12},{"op":"激光拼焊","wc":"激光焊接","min":25},{"op":"电泳涂装","wc":"涂装","min":15}],"custom":false,"parent":"S-BOX-BOTTOM-002"},{"code":"BOX-BOT-L-002","name":"大型下箱体（300kWh）","lv":"L4","status":"可选","fold":false,"origin":"B","qty":1,"make":"自制","pmode":"MTS","func":"","cond":[["电量","300kWh"]],"uses":["电量"],"params":{},"rules":["R6"],"cons":[{"type":"父子","value":"BOX-BOTTOM-002"}],"mat":1700,"buy":2600,"supplier":"","note":"","drawing":{"no":"DWG-BOX-BOT-L-002","rev":"A","files":["BOX-BOT-L-002.dwg","BOX-BOT-L-002.pdf","BOX-BOT-L-002.step"]},"proc":[{"op":"冲压","wc":"冲压","min":12},{"op":"激光拼焊","wc":"激光焊接","min":25},{"op":"电泳涂装","wc":"涂装","min":15}],"custom":false,"parent":"S-BOX-BOTTOM-002"},{"code":"S-BOX-TOP-002","name":"上箱盖","lv":"L3","status":"固定","fold":false,"origin":"B","qty":1,"make":"自制","pmode":"ATO","func":"","cond":[],"uses":[],"params":{},"rules":[],"cons":[{"type":"父子","value":"BOX-SYS-002"}],"mat":520,"buy":760,"supplier":"","note":"","drawing":{"no":"DWG-BOX-TOP-002","rev":"A","files":["BOX-TOP-002.dwg","BOX-TOP-002.pdf","BOX-TOP-002.step"]},"proc":[{"op":"冲压","wc":"冲压","min":8},{"op":"电泳涂装","wc":"涂装","min":8}],"custom":false,"parent":"S-BOX-SYS-002"},{"code":"S-FIRE-SYS-002","name":"消防抑制系统","lv":"L2","status":"固定","fold":false,"origin":"B","qty":1,"make":"自制","pmode":"ATO","func":"热失控抑制","cond":[],"uses":["附加功能"],"params":{},"rules":["R1"],"cons":[{"type":"父子","value":"BAT-PACK-GEN2-001"},{"type":"数量","value":"1"}],"mat":0,"buy":0,"supplier":"","note":"","drawing":{"no":"DWG-FIRE-SYS-002","rev":"A","files":["FIRE-SYS-002.dwg","FIRE-SYS-002.pdf","FIRE-SYS-002.step"]},"proc":[{"op":"系统装配","wc":"总装线","min":10},{"op":"功能检测","wc":"EOL测试","min":4}],"custom":false,"parent":"S-BAT-PACK-GEN2-001"},{"code":"S-FIRE-AEROSOL-003","name":"气溶胶灭火模块（欧标 ECE R100）","lv":"L3","status":"固定","fold":false,"origin":"strategy","qty":1,"make":"采购","pmode":"外购","func":"","cond":[["附加功能","消防抑制"]],"uses":["附加功能"],"params":{},"rules":[],"cons":[{"type":"父子","value":"FIRE-SYS-002"},{"type":"互斥","value":"FIRE-AEROSOL-002"}],"mat":686,"buy":980,"supplier":"Bosch","note":"欧洲区域认证件，可替换 FIRE-AEROSOL-002","drawing":{"no":"DWG-FIRE-AEROSOL-003","rev":"A","files":["FIRE-AEROSOL-003.dwg","FIRE-AEROSOL-003.pdf","FIRE-AEROSOL-003.step"]},"proc":[{"op":"部件装配","wc":"总装线","min":6}],"custom":false,"parent":"S-FIRE-SYS-002"},{"code":"S-AUX-SYS-002","name":"低压辅件系统","lv":"L2","status":"固定","fold":true,"origin":"B","qty":1,"make":"自制","pmode":"ATO","func":"低压供电与信号连接","cond":[],"uses":[],"params":{},"rules":[],"cons":[{"type":"父子","value":"BAT-PACK-GEN2-001"},{"type":"数量","value":"1"}],"mat":0,"buy":0,"supplier":"","note":"","drawing":{"no":"DWG-AUX-SYS-002","rev":"A","files":["AUX-SYS-002.dwg","AUX-SYS-002.pdf","AUX-SYS-002.step"]},"proc":[{"op":"系统装配","wc":"总装线","min":10},{"op":"功能检测","wc":"EOL测试","min":4}],"custom":false,"parent":"S-BAT-PACK-GEN2-001"}];
+const S_DOMAIN={"电量":["100kWh","200kWh","300kWh"],"电压":["800V"],"电芯类型":["LFP","NCM","定制"],"冷却方式":["风冷","液冷"],"附加功能":["低温加热","5G通讯","消防抑制"]};
+const S_FORCED={"附加功能":["低温加热","5G通讯","消防抑制"]};
+const S_BY_CODE={};S_NODES.forEach(n=>{S_BY_CODE[n.code]=n});
+function pesc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}
+function pickBuildTree(){const map={};S_NODES.forEach(n=>{map[n.code]={node:n,children:[]}});let root=null;S_NODES.forEach(n=>{const e=map[n.code];if(!n.parent)root=e;else if(map[n.parent])map[n.parent].children.push(e)});return root}
+const PICK_TREE=pickBuildTree();
+let selPickCode='MOD-LFP-48S',pickCollapsed={},pickK=1,pickTx=30,pickTy=22,pickFitted=false;
+function pickLocked(k){return (S_DOMAIN[k]||[]).length===1||!!S_FORCED[k]}
+const PICK_BASE_COST=44786.09;
+function pickCost(){
+  const c=state.cfg;
+  const e=({'100kWh':0,'200kWh':18500,'300kWh':36800})[c.电量]||0;
+  const b=({'LFP':0,'NCM':9800,'定制':12800})[c.电芯类型]||0;
+  const t=({'风冷':0,'液冷':7400,'自然冷却':-600})[c.冷却方式]||0;
+  const cost=PICK_BASE_COST+e+b+t;
+  return {cost,price:cost*1.2};
+}
+function pickInc(){
+  const inc={};
+  (function rec(e,ok){
+    const p=S_BY_CODE[e.node.code]||{};
+    const me=ok&&(!p.cond||!p.cond.length||p.cond.every(c=>{const cv=state.cfg[c[0]];return Array.isArray(cv)?cv.indexOf(c[1])>=0:cv===c[1]}));
+    inc[e.node.code]=me;(e.children||[]).forEach(k=>rec(k,me));
+  })(PICK_TREE,true);
+  return inc;
+}
+function pickNodeCard(n){
+  const p=S_BY_CODE[n.code]||{},cfg=p.status||'固定';
+  const mk=cfg==='可选'?'opt':cfg==='定制'?'custom':'fix';
+  let badges='<span class="mk '+mk+'">'+pesc(cfg)+'</span>';
+  if(p.make==='采购')badges+='<span class="mk buy">购</span>';
+  else if(p.pmode)badges+='<span class="mk pm">'+pesc(p.pmode)+'</span>';
+  let tags='';
+  (p.cond||[]).forEach(c=>{tags+='<span class="t t-c">'+pesc(c[1])+'</span>'});
+  (p.uses||[]).forEach(f=>{tags+='<span class="t t-f">'+pesc(f)+'</span>'});
+  (p.rules||[]).forEach(r=>{tags+='<span class="t t-r">'+pesc(r)+'</span>'});
+  const q=p.qty;
+  const qt=q&&typeof q==='object'&&q.map?'按特征':(q&&q!==1?' ×'+q:'');
+  return '<div class="nc-top"><span class="lv '+String(p.lv||'L4').toLowerCase()+'">'+pesc(p.lv||'L4')+'</span><span class="nc-name" title="'+pesc(p.name||'')+'">'+pesc(p.name||n.code)+'</span>'+badges+'</div>'+
+    '<div class="nc-code">'+pesc(n.code)+qt+'</div>'+(tags?'<div class="nc-tags">'+tags+'</div>':'');
+}
+function drawPickGraph(){
+  const host=document.getElementById('pickgraph');if(!host||!PICK_TREE||typeof host.querySelector!=='function')return;
+  const NW=210,NH=64,COLW=248,GAPY=13,inc=pickInc();
+  const pos={};let y=10,maxX=0;
+  function kids(n){return pickCollapsed[n.node.code]?[]:n.children}
+  (function place(n,d){
+    const ks=kids(n),x=d*COLW;maxX=Math.max(maxX,x);
+    if(!ks.length){pos[n.node.code]={x:x,y:y,n:n};y+=NH+GAPY}
+    else{ks.forEach(k=>place(k,d+1));pos[n.node.code]={x:x,y:(pos[ks[0].node.code].y+pos[ks[ks.length-1].node.code].y)/2,n:n}}
+  })(PICK_TREE,0);
+  let nodes='',paths='';
+  Object.keys(pos).forEach(function(id){
+    const q=pos[id],e=q.n,p=e.node,all=e.children;
+    const cls=(selPickCode===id?' sel':'')+(p.status==='可选'?' st-可选':p.status==='定制'?' st-定制':'')+(p.make==='采购'?' buy':'')+(inc[id]?'':' dim');
+    nodes+='<div class="tv-node '+cls+'" data-id="'+id+'" style="left:'+q.x+'px;top:'+q.y+'px">'+pickNodeCard(p)+'</div>';
+    if(all.length){
+      const c=pickCollapsed[id];
+      nodes+='<div class="tv-tg" data-tg="'+id+'" style="left:'+(q.x+NW-10)+'px;top:'+(q.y+NH/2-9)+'px" title="'+(c?'展开':'折叠')+'">'+(c?all.length:'−')+'</div>';
+      if(!c)all.forEach(function(k){const t=pos[k.node.code];if(!t)return;const x1=q.x+NW,y1=q.y+NH/2,x2=t.x,y2=t.y+NH/2,mx=(x1+x2)/2;paths+='<path d="M'+x1+','+y1+' C'+mx+','+y1+' '+mx+','+y2+' '+x2+','+y2+'"/>'});
+    }
+  });
+  const W=maxX+NW+40,H=y+30;
+  host.innerHTML='<div class="tv-stage"><svg class="tv-links" width="'+W+'" height="'+H+'">'+paths+'</svg><div class="tv-nodes">'+nodes+'</div></div>'+
+    '<div class="tv-ctrl"><button data-z="in" title="放大">＋</button><button data-z="out" title="缩小">－</button><button data-z="fit" title="适应画布">⤢</button></div>';
+  const stage=host.querySelector('.tv-stage');
+  function apply(){stage.style.transform='translate('+pickTx+'px,'+pickTy+'px) scale('+pickK+')'}
+  function fit(){const cw=host.clientWidth||800,ch=host.clientHeight||520;const k=Math.min((cw-40)/W,(ch-40)/H);pickK=Math.min(1,Math.max(0.45,k));pickTx=Math.max(16,(cw-W*pickK)/2);pickTy=Math.max(14,(ch-H*pickK)/2);apply()}
+  if(!pickFitted){pickFitted=true;fit()}else apply();
+  host.onclick=function(e){
+    const tg=e.target.closest('.tv-tg');
+    if(tg){const id=tg.getAttribute('data-tg');pickCollapsed[id]=!pickCollapsed[id];drawPickGraph();return}
+    const z=e.target.closest('.tv-ctrl button');
+    if(z){const a=z.getAttribute('data-z');if(a==='fit'){pickFitted=false;fit();pickFitted=true}else pickK=Math.min(2.5,Math.max(0.3,pickK*(a==='in'?1.2:1/1.2)));apply();return}
+    const nd=e.target.closest('.tv-node');
+    if(nd)pickNodeClick(nd.getAttribute('data-id'));
+  };
+  let pan=null;
+  host.onmousedown=function(e){
+    if(e.button!==0||e.target.closest('.tv-node')||e.target.closest('.tv-tg')||e.target.closest('.tv-ctrl'))return;
+    pan={x:e.clientX,y:e.clientY,tx:pickTx,ty:pickTy};host.classList.add('panning');
+  };
+  document.onmousemove=function(e){if(!pan)return;pickTx=pan.tx+e.clientX-pan.x;pickTy=pan.ty+e.clientY-pan.y;apply()};
+  document.onmouseup=function(){if(pan){pan=null;host.classList.remove('panning')}};
+  host.onwheel=function(e){e.preventDefault();pickK=Math.min(2.5,Math.max(0.25,pickK*(e.deltaY<0?1.1:1/1.1)));apply()};
+}
+function pickNodeClick(id){
+  const p=S_BY_CODE[id];if(!p)return;
+  selPickCode=id;
+  if(p.status==='固定'){toast(p.name+' 为固定件，销售端不可修改');render();return}
+  const pick=(p.cond||[]).filter(c=>!pickLocked(c[0]))[0];
+  if(!pick){toast(p.name+' 无可变更选配特征');render();return}
+  state.cfg[pick[0]]=pick[1];state.checked=false;render();
+  toast('已按节点选配：'+pick[0]+'='+pick[1]);
+}
+/* ==================== 选配特征域（固定/可选，定制域不在此列） ==================== */
+const FEATS=[
+  {k:'电量',tip:'单选 · 联动下箱体规格',opts:[
+    {v:'100kWh',d:0,note:'小型下箱体'},
+    {v:'200kWh',d:18500,note:'中型下箱体'},
+    {v:'300kWh',d:36800,note:'大型下箱体'}
+  ]},
+  {k:'电压',tip:'单选',opts:[
+    {v:'400V',d:0,note:'标准平台'},
+    {v:'800V',d:12600,note:'高压平台'}
+  ]},
+  {k:'电芯类型',tip:'单选',opts:[
+    {v:'LFP',d:0,note:'磷酸铁锂'},
+    {v:'NCM',d:9800,note:'三元锂'},
+    {v:'定制',d:12800,note:'需审批'}
+  ]},
+  {k:'冷却方式',tip:'单选 · 受约束规则限制',opts:[
+    {v:'自然冷却',d:0,note:'仅限 LFP+100kWh'},
+    {v:'风冷',d:3200,note:''},
+    {v:'液冷',d:7400,note:''}
+  ]},
+  {k:'附加功能',tip:'多选',multi:true,opts:[
+    {v:'低温加热',d:2100,note:''},
+    {v:'5G通讯',d:3600,note:''},
+    {v:'消防抑制',d:2800,note:'NCM 必选'}
+  ]}
+];
+
+/* 区域目录基础价（示例数据，待接目录价接口） */
+const REGIONS={
+  CN:{name:'中国目录',base:128000,tax:1.13},
+  EU:{name:'欧洲目录',base:156000,tax:1.20},
+  GL:{name:'全球目录',base:142000,tax:1.13}
+};
+
+/* 约束规则（来自 B/S 模型 Rule，非定制选配范围内求解） */
+const RULES=[
+  {id:'R1',d:'NCM 电芯必须配消防抑制',chk:s=>s['电芯类型']!=='NCM'||s['附加功能'].includes('消防抑制'),fix:s=>{if(!s['附加功能'].includes('消防抑制'))s['附加功能'].push('消防抑制');return '已自动追加「消防抑制」'}},
+  {id:'R2',d:'自然冷却不可选低温加热',chk:s=>s['冷却方式']!=='自然冷却'||!s['附加功能'].includes('低温加热'),fix:s=>{s['附加功能']=s['附加功能'].filter(x=>x!=='低温加热');return '已移除「低温加热」'}},
+  {id:'R3',d:'自然冷却仅限 LFP + 100kWh',chk:s=>s['冷却方式']!=='自然冷却'||(s['电芯类型']==='LFP'&&s['电量']==='100kWh'),fix:s=>{s['冷却方式']='液冷';return '已改为「液冷」'}},
+  {id:'R4',d:'电量 100/200/300kWh 分别命中小/中/大型下箱体',chk:()=>true}
+];
+
+/* ==================== 需求数据（照截图「确认需求配置」） ==================== */
+const REQ={
+  base:[
+    ['测算单号','CES202611260001'],['测算类型','询价'],
+    ['所属组织','惠州基地'],['是否调价','否'],
+    ['关联商机编号','BJD202611813'],['关联合同号','无'],
+    ['合同版本','V1.0'],['客户','VIVO'],
+    ['客户等级','A'],['项目名称','锂电池'],
+    ['项目规模','100000'],['出厂时间','2027-01-15'],
+    ['币种','人民币'],['税率','13%'],
+    ['海外税率','0'],['投标服务费','0'],
+    ['采购服务费','0'],['Co-marketing费','0'],
+    ['检测服务费','0'],['销售代理服务费','0'],
+    ['其他商务费用','0'],['质量专控要求','无'],
+    ['是否破足选组件','否'],['是否征收塑料税','否'],
+    ['WEEE','否'],['质量保险要求','否'],
+    ['商业综合责任险','否'],['信用保险要求','否'],
+    ['赊销比例（信保）','0'],['预付款保函要求','否'],
+    ['预付款保函金额比例','0'],['预付款保函期限（月）','0'],
+    ['履约保函要求','否'],['履约保函金额比例','0'],
+    ['履约保函期限（月）','0'],['质保保函要求','否'],
+    ['质保保函金额比例','0'],['质保保函期限（月）','0'],
+    ['物流测算区域','国内'],['贸易术语','送货上门'],
+    ['运输类型','点对点'],['物流费用调整','0'],
+    ['物流询价状态','未询价'],['测算状态','—'],
+    ['审核状态','未提交']
+  ],
+  destCols:['发运地类型','发运地','发运国家','起运港','目的地国家','目的港','国家/地区','省','市','区/县','邮编','贸易术语','发运工厂','距离'],
+  dest:[['工厂','惠州基地','中国','深圳港','中国','东莞','中国','广东省','东莞市','长安镇','523850','送货上门','惠州基地','80']],
+  prodCols:['产品系列','产品型号','成品编码','成品描述','版本扩展','方案描述','规格','数量','价格','是否成本测算','基础成本','利润加成','其他加价'],
+  prod:[['','','91000226','锂电池电芯FC','','','','','30.0000','','','','']],
+  payCols:['阶段名称','资金占用天数','计划收款比例','回款维度','货前款'],
+  pay:[['预付款','30','0.3','合同维度','是'],['发货款','15','0.4','批次维度','是'],['到货款','30','0.2','批次维度','否'],['验收款','30','0.05','合同维度','否'],['质保金','365','0.05','合同维度','否']],
+  logCols:['物流计算类型','物流类型','车型','最大可进车型','柜型'],
+  log:[['优选','陆运运输','9.6米','13.6米','不适用'],['指定','陆运运输','13.6米','16.5米','不适用']]
+};
+const ADDON_KEYS=['投标服务费','采购服务费','Co-marketing费','检测服务费','销售代理服务费','其他商务费用','物流费用调整'];
+/* ===== 源自 S模型-选配页面.html 的实例数据层（原样引入） ===== */
+/* ================= S模型数据（来源：B模型-S模型.xlsx · S模型 sheet） ================= */
+
+// ---------- S物料节点：[code, 名称, 层级, 状态(固定/可选/定制), 特征条件, 规则原文] ----------
+var MATERIALS = [
+  // L1
+  ["S-BAT-PACK-GEN2-001","乘用车二代电池包","L1",null,null,null],
+  // L2 系统
+  ["S-MOD-SYS-002","电芯模组系统","L2","可选","电芯类型",null],
+  ["S-BUS-SYS-002","汇流排系统","L2","固定",null,null],
+  ["S-TMS-SYS-002","热管理系统","L2","可选","冷却方式","[约束规则] 自然冷却仅限LFP+100kWh"],
+  ["S-PDU-SYS-002","高压配电系统","L2","可选",null,null],
+  ["S-BMS-SYS-002","电池管理系统","L2","固定",null,null],
+  ["S-BOX-SYS-002","箱体结构系统","L2",null,null,null],
+  ["S-FIRE-SYS-002","消防抑制系统","L2","固定",null,"[约束规则] NCM电芯必须配消防抑制"],
+  ["S-AUX-SYS-002","低压辅件系统","L2","固定",null,null],
+  // L3 组件
+  ["S-MOD-LFP-48S","LFP电芯模组","L3",null,"电芯类型=LFP",null],
+  ["S-MOD-NCM-60S","NCM电芯模组","L3",null,"电芯类型=NCM",null],
+  ["S-MOD-定制","定制电芯模组","L3","定制",null,null],
+  ["S-COL-AIR-002","风冷组件","L3",null,"冷却方式=风冷",null],
+  ["S-COL-LIQ-002","液冷组件","L3",null,"冷却方式=液冷",null],
+  ["S-FUSE-MAIN-SET-002","主熔断器组件","L3","可选","电压、电量",null],
+  ["S-CONTACTOR-SET-002","高压接触器组件","L3","固定",null,null],
+  ["S-PRECHARGE-SET-002","预充回路组件","L3","固定",null,null],
+  ["S-MSD-002","手动维修开关","L3","固定",null,null],
+  ["S-PDU-HOUSING-002","PDU壳体总成","L3","固定",null,null],
+  ["S-BOX-BOTTOM-002","下箱体总成","L3",null,"电量",null],
+  ["S-BOX-TOP-002","上箱盖","L3",null,null,null],
+  // L4 零件
+  ["FUSE-150A-002","主熔断器（100kWh）","L4",null,"电压=800V 且 电量=100kWh",null],
+  ["FUSE-250A-002","主熔断器（200kWh）","L4",null,"电压=800V 且 电量=200kWh",null],
+  ["FUSE-400A-002","主熔断器（300kWh）","L4",null,"电压=800V 且 电量=300kWh",null],
+  ["BOX-BOT-S-002","小型下箱体（100kWh）","L4","可选","电量=100kWh","[约束规则] 电量为100kWh使用小型下箱体"],
+  ["BOX-BOT-M-002","中型下箱体（200kWh）","L4","可选","电量=200kWh","[约束规则] 电量为200kWh使用中型下箱体"],
+  ["BOX-BOT-L-002","大型下箱体（300kWh）","L4","可选","电量=300kWh","[约束规则] 电量为300kWh使用大型下箱体"]
+];
+
+// ---------- SBOM 组成关系：[父, 子] ----------
+/* 数量数据：源自原项目 图谱化BOM 零件库（119 条，含按电量映射的数量） */
+const QTY_MAP = {"BAT-PACK-GEN2-001":1,"MOD-SYS-002":1,"MOD-LFP-48S":{"feat":"电量","map":{"100kWh":3,"200kWh":6,"300kWh":9}},"CELL-LFP-200Ah":48,"END-PLATE-LFP-001":2,"PAD-TC-LFP-001":4,"MOD-NCM-60S":{"feat":"电量","map":{"100kWh":3,"200kWh":6,"300kWh":9}},"CELL-NCM-150Ah":60,"END-PLATE-NCM-001":2,"INSULATOR-NCM-001":6,"BUS-SYS-002":1,"BUS-MAIN-002":1,"BUS-POS-002":1,"BUS-NEG-002":1,"SUPPORT-INS-002":8,"TMS-SYS-002":1,"COL-NAT-001":1,"HEATSINK-AL-001":6,"PAD-GAP-001":6,"COL-AIR-002":1,"FAN-AXIAL-002":4,"DUCT-AIR-002":1,"HEAT-PTC-AIR-002":2,"COL-LIQ-002":1,"PLATE-LIQ-002":3,"PUMP-ELEC-002":1,"BRACKET-PUMP-002":1,"HEAT-PTC-LIQ-002":1,"PDU-SYS-002":1,"FUSE-MAIN-SET-002":1,"FUSE-300A-002":1,"FUSE-500A-002":1,"FUSE-800A-002":1,"FUSE-150A-002":1,"FUSE-250A-002":1,"FUSE-400A-002":1,"CONTACTOR-SET-002":1,"CONT-400V-002":2,"CONT-800V-002":2,"PRECHARGE-SET-002":1,"RELAY-PRE-002":1,"RES-PRE-002":1,"MSD-002":1,"PDU-HOUSING-002":1,"PDU-UPPER-002":1,"BMS-SYS-002":1,"BMS-MASTER-002":1,"PCB-MASTER-002":1,"WIRE-TEMP-002":1,"NTC-10K-002":24,"MOD-5G-002":1,"BOX-SYS-002":1,"BOX-BOTTOM-002":1,"BOX-BOT-S-002":1,"BOX-BOT-M-002":1,"BOX-BOT-L-002":1,"BOX-TOP-002":1,"FIRE-SYS-002":1,"FIRE-AEROSOL-002":1,"FIRE-CTRL-002":1,"AUX-SYS-002":1,"WIRE-LOW-002":1,"FASTENER-KIT-002":1,"ESS-CI-001":1,"BAT-SYS-E01":1,"RACK-215":1,"PACK-280-52S":5,"PACK-314-52S":4,"BCU-E01":1,"RACK-261":1,"PACK-314-52S-B":5,"BCU-E01-B":1,"RACK-372":1,"PACK-314-52S-C":7,"BCU-E01-C":1,"PCS-SYS-E01":1,"PCS-GRID-100K":1,"PCS-OFF-100K":1,"PCS-HYB-100K":1,"STS-E01":1,"TMS-SYS-E01":1,"DUCT-NAT-E01":1,"AC-E01":1,"LCU-E01":1,"FIRE-SYS-E01":1,"FIRE-AER-E01":1,"FIRE-PFH-E01":1,"FIRE-PFHW-E01":1,"DET-E01":2,"EMS-SYS-E01":1,"EMS-E01":1,"EMS-SW-ARB":1,"EMS-SW-DMD":1,"CLOUD-E01":1,"PVC-E01":1,"BLK-E01":1,"CAB-SYS-E01":1,"CAB-E01":1,"CAB-FRAME":1,"CAB-DOOR":2,"CERT-GB":1,"CERT-CE":1,"CERT-UL":1,"HV-SYS-E01":1,"HVB-E01":1,"FUSE-E400":1,"FUSE-E500":1,"FUSE-E630":1,"CONT-E01":2,"BMU-E01":1,"MOD-CUSTOM-002":{"feat":"电量","map":{"100kWh":3,"200kWh":6,"300kWh":9}},"FUSE-200A-002":1,"COL-LIQ-003":1,"BMS-MASTER-003":1,"HEAT-FILM-002":2,"FIRE-AEROSOL-003":1,"CONT-800V-003":2,"EMS-SW-CUST":1,"LCU-E02":1};
+function qtyOf(code){
+  var q=QTY_MAP[code];
+  if(q==null)return 1;
+  if(typeof q==="object"&&q.map){var v=(typeof choice!=="undefined"&&choice[q.feat])||Object.keys(q.map)[0];return q.map[v]!=null?q.map[v]:1;}
+  return q;
+}
+var BOM_EDGES = [
+  ["S-BAT-PACK-GEN2-001","S-MOD-SYS-002"],
+  ["S-MOD-SYS-002","S-MOD-LFP-48S"],["S-MOD-SYS-002","S-MOD-NCM-60S"],["S-MOD-SYS-002","S-MOD-定制"],
+  ["S-BAT-PACK-GEN2-001","S-BUS-SYS-002"],
+  ["S-BAT-PACK-GEN2-001","S-TMS-SYS-002"],
+  ["S-TMS-SYS-002","S-COL-AIR-002"],["S-TMS-SYS-002","S-COL-LIQ-002"],
+  ["S-BAT-PACK-GEN2-001","S-PDU-SYS-002"],
+  ["S-PDU-SYS-002","S-FUSE-MAIN-SET-002"],
+  ["S-FUSE-MAIN-SET-002","FUSE-150A-002"],["S-FUSE-MAIN-SET-002","FUSE-250A-002"],["S-FUSE-MAIN-SET-002","FUSE-400A-002"],
+  ["S-PDU-SYS-002","S-CONTACTOR-SET-002"],["S-PDU-SYS-002","S-PRECHARGE-SET-002"],
+  ["S-PDU-SYS-002","S-MSD-002"],["S-PDU-SYS-002","S-PDU-HOUSING-002"],
+  ["S-BAT-PACK-GEN2-001","S-BMS-SYS-002"],
+  ["S-BAT-PACK-GEN2-001","S-BOX-SYS-002"],
+  ["S-BOX-SYS-002","S-BOX-BOTTOM-002"],["S-BOX-SYS-002","S-BOX-TOP-002"],
+  ["S-BOX-BOTTOM-002","BOX-BOT-S-002"],["S-BOX-BOTTOM-002","BOX-BOT-M-002"],["S-BOX-BOTTOM-002","BOX-BOT-L-002"],
+  ["S-BAT-PACK-GEN2-001","S-FIRE-SYS-002"],
+  ["S-BAT-PACK-GEN2-001","S-AUX-SYS-002"]
+];
+
+/* ===== B模型（超级BOM全量，来自 B模型.xlsx · BBOM模型） ===== */
+var B_META = {
+  "BAT-PACK-GEN2-001": {name:"乘用车二代电池包", lv:"L1", cond:"", rule:""},
+  "MOD-SYS-002": {name:"电芯模组系统", lv:"L2", cond:"", rule:""},
+  "MOD-LFP-48S": {name:"LFP电芯模组", lv:"L3", cond:"电芯类型=LFP", rule:""},
+  "CELL-LFP-200Ah": {name:"磷酸铁锂电芯单体 200Ah", lv:"L4", cond:"", rule:""},
+  "END-PLATE-LFP-001": {name:"LFP模组端板", lv:"L4", cond:"", rule:""},
+  "PAD-TC-LFP-001": {name:"LFP导热硅胶垫", lv:"L4", cond:"", rule:""},
+  "MOD-NCM-60S": {name:"NCM电芯模组", lv:"L3", cond:"电芯类型=NCM", rule:""},
+  "CELL-NCM-150Ah": {name:"三元锂电芯单体 150Ah", lv:"L4", cond:"", rule:""},
+  "END-PLATE-NCM-001": {name:"NCM模组端板", lv:"L4", cond:"", rule:""},
+  "INSULATOR-NCM-001": {name:"NCM模组绝缘片", lv:"L4", cond:"", rule:""},
+  "BUS-SYS-002": {name:"汇流排系统", lv:"L2", cond:"", rule:""},
+  "BUS-MAIN-002": {name:"主汇流排总成", lv:"L3", cond:"", rule:""},
+  "BUS-POS-002": {name:"总正铜排", lv:"L4", cond:"", rule:""},
+  "BUS-NEG-002": {name:"总负铜排", lv:"L4", cond:"", rule:""},
+  "SUPPORT-INS-002": {name:"高压绝缘支撑柱", lv:"L4", cond:"", rule:""},
+  "TMS-SYS-002": {name:"热管理系统", lv:"L2", cond:"", rule:"[约束规则] 自然冷却仅限LFP+100kWh"},
+  "COL-NAT-001": {name:"自然冷却组件", lv:"L3", cond:"冷却方式=自然冷却", rule:"[互斥规则] 自然冷却不可选低温加热"},
+  "HEATSINK-AL-001": {name:"铝合金散热片", lv:"L4", cond:"", rule:""},
+  "PAD-GAP-001": {name:"导热间隙填充垫", lv:"L4", cond:"", rule:""},
+  "COL-AIR-002": {name:"风冷组件", lv:"L3", cond:"冷却方式=风冷", rule:""},
+  "FAN-AXIAL-002": {name:"轴流散热风扇", lv:"L4", cond:"", rule:""},
+  "DUCT-AIR-002": {name:"导风风道总成", lv:"L4", cond:"", rule:""},
+  "HEAT-PTC-AIR-002": {name:"风道PTC加热器", lv:"L4", cond:"附加功能=低温加热", rule:""},
+  "COL-LIQ-002": {name:"液冷组件", lv:"L3", cond:"冷却方式=液冷", rule:""},
+  "PLATE-LIQ-002": {name:"液冷板本体", lv:"L4", cond:"", rule:""},
+  "PUMP-ELEC-002": {name:"电子水泵", lv:"L4", cond:"", rule:""},
+  "BRACKET-PUMP-002": {name:"水泵固定支架", lv:"L4", cond:"", rule:""},
+  "HEAT-PTC-LIQ-002": {name:"液冷PTC加热器", lv:"L4", cond:"附加功能=低温加热", rule:""},
+  "PDU-SYS-002": {name:"高压配电系统", lv:"L2", cond:"", rule:""},
+  "FUSE-MAIN-SET-002": {name:"主熔断器组件", lv:"L3", cond:"", rule:""},
+  "FUSE-300A-002": {name:"主熔断器", lv:"L4", cond:"电压=400V 且 电量=100kWh", rule:""},
+  "FUSE-500A-002": {name:"主熔断器", lv:"L4", cond:"电压=400V 且 电量=200kWh", rule:""},
+  "FUSE-800A-002": {name:"主熔断器", lv:"L4", cond:"电压=400V 且 电量=300kWh", rule:""},
+  "FUSE-150A-002": {name:"主熔断器", lv:"L4", cond:"电压=800V 且 电量=100kWh", rule:""},
+  "FUSE-250A-002": {name:"主熔断器", lv:"L4", cond:"电压=800V 且 电量=200kWh", rule:""},
+  "FUSE-400A-002": {name:"主熔断器", lv:"L4", cond:"电压=800V 且 电量=300kWh", rule:""},
+  "CONTACTOR-SET-002": {name:"高压接触器组件", lv:"L3", cond:"", rule:""},
+  "CONT-400V-002": {name:"400V高压接触器", lv:"L4", cond:"电压=400V", rule:""},
+  "CONT-800V-002": {name:"800V高压接触器", lv:"L4", cond:"电压=800V", rule:""},
+  "PRECHARGE-SET-002": {name:"预充回路组件", lv:"L3", cond:"", rule:""},
+  "RELAY-PRE-002": {name:"预充继电器", lv:"L4", cond:"", rule:""},
+  "RES-PRE-002": {name:"预充电阻", lv:"L4", cond:"", rule:""},
+  "MSD-002": {name:"手动维修开关", lv:"L3", cond:"", rule:""},
+  "PDU-HOUSING-002": {name:"PDU壳体总成", lv:"L3", cond:"", rule:""},
+  "PDU-UPPER-002": {name:"PDU上壳体", lv:"L4", cond:"", rule:""},
+  "BMS-SYS-002": {name:"电池管理系统", lv:"L2", cond:"", rule:""},
+  "BMS-MASTER-002": {name:"BMS主控单元", lv:"L3", cond:"", rule:""},
+  "PCB-MASTER-002": {name:"BMS主控电路板", lv:"L4", cond:"", rule:""},
+  "WIRE-TEMP-002": {name:"温度采集线束", lv:"L3", cond:"", rule:""},
+  "NTC-10K-002": {name:"温度传感器 NTC 10K", lv:"L4", cond:"", rule:""},
+  "MOD-5G-002": {name:"5G云端通讯模块", lv:"L3", cond:"附加功能=云端通讯", rule:""},
+  "BOX-SYS-002": {name:"箱体结构系统", lv:"L2", cond:"", rule:""},
+  "BOX-BOTTOM-002": {name:"下箱体总成", lv:"L3", cond:"", rule:""},
+  "BOX-BOT-S-002": {name:"小型下箱体（100kWh）", lv:"L4", cond:"电量=100kWh", rule:"[约束规则] 电量为100kWh使用小型下箱体"},
+  "BOX-BOT-M-002": {name:"中型下箱体（200kWh）", lv:"L4", cond:"电量=200kWh", rule:"[约束规则] 电量为200kWh使用中型下箱体"},
+  "BOX-BOT-L-002": {name:"大型下箱体（300kWh）", lv:"L4", cond:"电量=300kWh", rule:"[约束规则] 电量为300kWh使用大型下箱体"},
+  "BOX-TOP-002": {name:"上箱盖", lv:"L3", cond:"", rule:""},
+  "FIRE-SYS-002": {name:"消防抑制系统", lv:"L2", cond:"", rule:"[约束规则] NCM电芯必须配消防抑制"},
+  "FIRE-AEROSOL-002": {name:"气溶胶灭火模块", lv:"L3", cond:"附加功能=消防抑制", rule:""},
+  "FIRE-CTRL-002": {name:"灭火控制器", lv:"L4", cond:"", rule:""},
+  "AUX-SYS-002": {name:"低压辅件系统", lv:"L2", cond:"", rule:""},
+  "WIRE-LOW-002": {name:"低压主线束总成", lv:"L3", cond:"", rule:""},
+  "FASTENER-KIT-002": {name:"通用标准件包（螺栓/螺母/扎带/卡扣）", lv:"L3", cond:"", rule:""}
+};
+
+var B_ROOT = "BAT-PACK-GEN2-001";
+
+var B_EDGES = [
+  ["BAT-PACK-GEN2-001","MOD-SYS-002"],
+  ["MOD-SYS-002","MOD-LFP-48S"],
+  ["MOD-LFP-48S","CELL-LFP-200Ah"],
+  ["MOD-LFP-48S","END-PLATE-LFP-001"],
+  ["MOD-LFP-48S","PAD-TC-LFP-001"],
+  ["MOD-SYS-002","MOD-NCM-60S"],
+  ["MOD-NCM-60S","CELL-NCM-150Ah"],
+  ["MOD-NCM-60S","END-PLATE-NCM-001"],
+  ["MOD-NCM-60S","INSULATOR-NCM-001"],
+  ["BAT-PACK-GEN2-001","BUS-SYS-002"],
+  ["BUS-SYS-002","BUS-MAIN-002"],
+  ["BUS-MAIN-002","BUS-POS-002"],
+  ["BUS-MAIN-002","BUS-NEG-002"],
+  ["BUS-MAIN-002","SUPPORT-INS-002"],
+  ["BAT-PACK-GEN2-001","TMS-SYS-002"],
+  ["TMS-SYS-002","COL-NAT-001"],
+  ["COL-NAT-001","HEATSINK-AL-001"],
+  ["COL-NAT-001","PAD-GAP-001"],
+  ["TMS-SYS-002","COL-AIR-002"],
+  ["COL-AIR-002","FAN-AXIAL-002"],
+  ["COL-AIR-002","DUCT-AIR-002"],
+  ["COL-AIR-002","HEAT-PTC-AIR-002"],
+  ["TMS-SYS-002","COL-LIQ-002"],
+  ["COL-LIQ-002","PLATE-LIQ-002"],
+  ["COL-LIQ-002","PUMP-ELEC-002"],
+  ["COL-LIQ-002","BRACKET-PUMP-002"],
+  ["COL-LIQ-002","HEAT-PTC-LIQ-002"],
+  ["BAT-PACK-GEN2-001","PDU-SYS-002"],
+  ["PDU-SYS-002","FUSE-MAIN-SET-002"],
+  ["FUSE-MAIN-SET-002","FUSE-300A-002"],
+  ["FUSE-MAIN-SET-002","FUSE-500A-002"],
+  ["FUSE-MAIN-SET-002","FUSE-800A-002"],
+  ["FUSE-MAIN-SET-002","FUSE-150A-002"],
+  ["FUSE-MAIN-SET-002","FUSE-250A-002"],
+  ["FUSE-MAIN-SET-002","FUSE-400A-002"],
+  ["PDU-SYS-002","CONTACTOR-SET-002"],
+  ["CONTACTOR-SET-002","CONT-400V-002"],
+  ["CONTACTOR-SET-002","CONT-800V-002"],
+  ["PDU-SYS-002","PRECHARGE-SET-002"],
+  ["PRECHARGE-SET-002","RELAY-PRE-002"],
+  ["PRECHARGE-SET-002","RES-PRE-002"],
+  ["PDU-SYS-002","MSD-002"],
+  ["PDU-SYS-002","PDU-HOUSING-002"],
+  ["PDU-HOUSING-002","PDU-UPPER-002"],
+  ["BAT-PACK-GEN2-001","BMS-SYS-002"],
+  ["BMS-SYS-002","BMS-MASTER-002"],
+  ["BMS-MASTER-002","PCB-MASTER-002"],
+  ["BMS-SYS-002","WIRE-TEMP-002"],
+  ["WIRE-TEMP-002","NTC-10K-002"],
+  ["BMS-SYS-002","MOD-5G-002"],
+  ["BAT-PACK-GEN2-001","BOX-SYS-002"],
+  ["BOX-SYS-002","BOX-BOTTOM-002"],
+  ["BOX-BOTTOM-002","BOX-BOT-S-002"],
+  ["BOX-BOTTOM-002","BOX-BOT-M-002"],
+  ["BOX-BOTTOM-002","BOX-BOT-L-002"],
+  ["BOX-SYS-002","BOX-TOP-002"],
+  ["BAT-PACK-GEN2-001","FIRE-SYS-002"],
+  ["FIRE-SYS-002","FIRE-AEROSOL-002"],
+  ["FIRE-AEROSOL-002","FIRE-CTRL-002"],
+  ["BAT-PACK-GEN2-001","AUX-SYS-002"],
+  ["AUX-SYS-002","WIRE-LOW-002"],
+  ["AUX-SYS-002","FASTENER-KIT-002"]
+];
+
+/* ===== S→B 穿透：把 S 模型选配结果映射到 B 模型真实物料 ===== */
+// S 编码 → B 编码（去 S- 前缀；S-MOD-定制 无 B 对应，走研发维护）
+function sToB(c){
+  if (!c || c === "S-MOD-定制") return null;
+  if (B_META[c]) return c;
+  if (c.indexOf("S-") === 0) { var b = c.slice(2); if (B_META[b]) return b; }
+  return null;
+}
+// B 编码 → 驱动它的 S 编码（惰性构建：CODES 在下方才定义）
+var B_TO_S = null;
+function bToSMap(){
+  if (B_TO_S) return B_TO_S;
+  B_TO_S = {};
+  CODES.forEach(function(c){ var b = sToB(c); if (b && !B_TO_S[b]) B_TO_S[b] = c; });
+  return B_TO_S;
+}
+
+// 条件冲突判定：B 行的特征条件与当前选配结果不符 → 剔除
+function condConflict(cond){
+  if (!cond) return false;
+  var parts = cond.split(/且|，|,/);
+  for (var i = 0; i < parts.length; i++) {
+    var m = parts[i].trim().match(/^(.+?)=(.+)$/);
+    if (!m) continue;
+    var f = m[1].trim(), v = m[2].trim();
+    if (choice[f] !== undefined && choice[f] !== v) return true;
+  }
+  return false;
+}
+
+// 构建 B 模型实例树：S 选配节点为锚点，B 独有子件按条件自动展开
+function buildBTree(state, rdFilled, custom){
+  var bAnchor = {}, bInS = {};
+  CODES.forEach(function(c){
+    var b = sToB(c);
+    if (!b) return;
+    bInS[b] = true;
+    if (state[c] !== "cut") bAnchor[b] = true;
+  });
+  var bKids = {};
+  B_EDGES.forEach(function(e){ (bKids[e[0]] = bKids[e[0]] || []).push(e[1]); });
+
+  var b2s = bToSMap();
+  var stat = { total:0, fromS:0, fromB:0, fromRD:0 };
+  function walk(code){
+    stat.total++;
+    var m = B_META[code];
+    var node = { code:code, name:m.name, lv:m.lv, cond:m.cond, rule:m.rule,
+                 s:b2s[code] || "", src: bAnchor[code] ? "S选配" : "B展开", children:[] };
+    if (bAnchor[code]) stat.fromS++; else stat.fromB++;
+    (bKids[code] || []).forEach(function(k){
+      if (bAnchor[k]) { node.children.push(walk(k)); return; }        // S 选配带入
+      if (bInS[k]) return;                                            // S 中已剔除的分支
+      if (condConflict(B_META[k].cond)) return;                       // 与当前特征组合冲突
+      node.children.push(walk(k));                                    // B 模型自动展开
+    });
+    return node;
+  }
+  var root = walk(B_ROOT);
+
+  // 定制路径：研发维护行挂到 MOD-SYS-002 下（替代 S-MOD-定制）
+  if (custom && rdFilled.length) {
+    var host = root.children.filter(function(n){ return n.code === "MOD-SYS-002"; })[0];
+    if (!host) { host = root; }
+    var rdL3 = rdFilled.filter(function(r){ return rdLevel(r) === "L3"; });
+    var rdL4 = rdFilled.filter(function(r){ return rdLevel(r) !== "L3"; });
+    var mk = function(r, lv){
+      stat.total++; stat.fromRD++;
+      return { code:r.code, name:(r.name || r.code), lv:lv, cond:"电芯类型=定制", rule:(r.note||""),
+               s:"S-MOD-定制", src:"研发维护", children:[] };
+    };
+    rdL3.forEach(function(r){
+      var n = mk(r, "L3");
+      rdL4.forEach(function(r2){ n.children.push(mk(r2, "L4")); });
+      host.children.push(n);
+    });
+    if (!rdL3.length) rdL4.forEach(function(r){ host.children.push(mk(r, "L4")); });
+  }
+  return { root:root, stat:stat };
+}
+function rdLevel(r){ return (r.note || "").indexOf("L3") === 0 ? "L3" : "L4"; }
+
+// ---------- 特征选配面板：每个特征一张卡 ----------
+// options.nodes = 选中该值后带入 100% BOM 的 S 编码；rule = 选中后触发的约束规则提示
+var FEATURE_PANELS = [
+  { feat:"电芯类型", owner:"S-MOD-SYS-002", status:"可选",
+    options:[
+      { v:"LFP",  label:"LFP 电芯模组",  nodes:["S-MOD-LFP-48S"] },
+      { v:"NCM",  label:"NCM 电芯模组",  nodes:["S-MOD-NCM-60S"],
+        rule:"[约束规则] NCM电芯必须配消防抑制 → 消防抑制系统已固定包含" },
+      { v:"定制", label:"定制电芯模组", nodes:["S-MOD-定制"], tag:"定制", custom:true }
+    ]},
+  { feat:"冷却方式", owner:"S-TMS-SYS-002", status:"可选",
+    note:"[约束规则] 自然冷却仅限LFP+100kWh（本策略为高端市场配置，仅提供风冷/液冷）",
+    options:[
+      { v:"风冷", label:"风冷组件", nodes:["S-COL-AIR-002"] },
+      { v:"液冷", label:"液冷组件", nodes:["S-COL-LIQ-002"] }
+    ]},
+  { feat:"电压", owner:"S-FUSE-MAIN-SET-002", status:"固定", fixed:true,
+    options:[
+      { v:"800V", label:"800V 高压平台", nodes:[], rule:"销售策略：只做 800V 市场（该特征锁定，不可更改）" }
+    ]},
+  { feat:"电量", owner:"S-FUSE-MAIN-SET-002", status:"可选",
+    options:[
+      { v:"100kWh", label:"100kWh", nodes:["FUSE-150A-002","BOX-BOT-S-002"],
+        rule:"[约束规则] 电量为100kWh使用小型下箱体 · 主熔断器150A" },
+      { v:"200kWh", label:"200kWh", nodes:["FUSE-250A-002","BOX-BOT-M-002"],
+        rule:"[约束规则] 电量为200kWh使用中型下箱体 · 主熔断器250A" },
+      { v:"300kWh", label:"300kWh", nodes:["FUSE-400A-002","BOX-BOT-L-002"],
+        rule:"[约束规则] 电量为300kWh使用大型下箱体 · 主熔断器400A" }
+    ]}
+];
+
+// ---------- 选项节点全集（出现在选配卡里的 L3/L4 件，未选中即剔除） ----------
+var OPTION_NODES = {};
+FEATURE_PANELS.forEach(function(p){
+  p.options.forEach(function(o){ o.nodes.forEach(function(n){ OPTION_NODES[n] = p.feat; }); });
+});
+
+// ---------- 可在图谱上直接点选的节点：code -> {feat, v} ----------
+var OPT_CHOICE = {};
+FEATURE_PANELS.forEach(function(p){
+  p.options.forEach(function(o){
+    if (p.fixed) return;               // 固定特征（如 800V）不可切换
+    o.nodes.forEach(function(n){ OPT_CHOICE[n] = { feat:p.feat, v:o.v }; });
+  });
+});
+
+/* ================= 状态与求解 ================= */
+
+var meta = {};
+MATERIALS.forEach(function(m){
+  meta[m[0]] = { name:m[1], level:m[2], status:m[3], cond:m[4], rule:m[5] };
+});
+var CODES = MATERIALS.map(function(m){ return m[0]; });
+
+// 当前选择：feat -> value
+var choice = { "电芯类型":"LFP", "冷却方式":"液冷", "电压":"800V", "电量":"100kWh" };
+// 定制内容（选中"定制电芯模组"后可维护）
+var customText = "";
+
+// 求解：返回 {code: "fixed"|"sel"|"cut"}
+function solve(){
+  var state = {};
+  // 1) 固定 / 无状态结构节点 / L1 → 恒选入（特征选项节点除外，未选即剔除）
+  CODES.forEach(function(c){
+    var m = meta[c];
+    if (m.status === "固定" || (m.status === null && !OPTION_NODES[c])) state[c] = "fixed";
+  });
+  // 2) 选中选项的节点 → sel
+  FEATURE_PANELS.forEach(function(p){
+    var v = choice[p.feat];
+    p.options.forEach(function(o){
+      if (o.v === v) o.nodes.forEach(function(n){ if (state[n] !== "fixed") state[n] = "sel"; });
+    });
+  });
+  // 3) 其余选项节点 → cut，再自底向上传播：有选入子件者选入
+  CODES.forEach(function(c){ if (!(c in state)) state[c] = "cut"; });
+  var changed = true;
+  while (changed) {
+    changed = false;
+    BOM_EDGES.forEach(function(e){
+      if (state[e[1]] !== "cut" && state[e[0]] === "cut") { state[e[0]] = "sel"; changed = true; }
+    });
+  }
+  return state;
+}
+
+
+
+/* ---- 展示配置实例：源自 S模型-选配页面.html 视图3 ---- */
+function instId(){
+  const d=new Date(),seq=String(Math.floor(Math.random()*900)+100);
+  const vals=['电芯类型','冷却方式','电压','电量'].map(f=>choice[f]).join('-');
+  return 'CI-S-BAT-PACK-GEN2-001-'+vals+'-'+d.getFullYear()+String(d.getMonth()+1).padStart(2,'0')+String(d.getDate()).padStart(2,'0')+'-'+seq;
+}
+function stepInstance(){
+  // 用当前选配驱动源页面 choice（附加功能源页面不参与求解，保持原行为）
+  ['电芯类型','冷却方式','电压','电量'].forEach(f=>{choice[f]=state.cfg[f]});
+  const st=solve(), custom=(choice['电芯类型']==='定制');
+  const rows=CODES.filter(c=>st[c]!=='cut');
+  const cutList=CODES.filter(c=>st[c]==='cut');
+  const bInst=buildBTree(st,[],false), bs=bInst.stat;
+  const childrenMap={};
+  BOM_EDGES.forEach(e=>{if(st[e[0]]!=='cut'&&st[e[1]]!=='cut'){(childrenMap[e[0]]=childrenMap[e[0]]||[]).push(e[1])}});
+  if(!window._instView)window._instView='B';
+  if(!window._instOpen)window._instOpen={};
+  const SRC_PILL={'S选配':'i-p-sel','B展开':'i-p-b','研发维护':'i-p-rd'};
+  function bRow(n,depth){
+    const open=window._instOpen[n.code]!==false,hasKids=n.children.length>0;
+    const tg=hasKids?'<span class="i-tg" onclick="instToggle(\''+n.code+'\')">'+(open?'▼':'▶')+'</span>':'<span class="i-sp"></span>';
+    const lv=n.src==='研发维护'?'RD':n.lv;
+    let out='<tr><td style="padding-left:'+(10+depth*26)+'px">'+tg+'<span class="i-lv '+lv+'">'+lv+'</span><span class="i-name">'+pesc(n.name)+'</span><span class="i-code">'+n.code+'</span></td>'+
+      '<td style="text-align:center;font-weight:600;color:#2563eb">'+qtyOf(n.code)+'</td>'+
+      '<td><span class="i-pill '+(SRC_PILL[n.src]||'i-p-sel')+'">'+n.src+'</span></td>'+
+      '<td>'+(n.s?'<span class="i-code">'+n.s+'</span>':'<span style="color:#94a3b8">—（B 独有）</span>')+'</td>'+
+      '<td>'+(n.cond||'—')+'</td><td>'+(n.rule?'<span style="color:#dc2626">'+n.rule+'</span>':'—')+'</td></tr>';
+    if(hasKids&&open)n.children.forEach(k=>out+=bRow(k,depth+1));
+    return out;
+  }
+  function sRow(c,depth){
+    const m=meta[c],s=st[c],kids=(childrenMap[c]||[]).slice(),hasKids=kids.length>0;
+    const open=window._instOpen[c]!==false;
+    const tg=hasKids?'<span class="i-tg" onclick="instToggle(\''+c+'\')">'+(open?'▼':'▶')+'</span>':'<span class="i-sp"></span>';
+    let out='<tr><td style="padding-left:'+(10+depth*26)+'px">'+tg+'<span class="i-lv '+m.level+'">'+m.level+'</span><span class="i-name">'+m.name+'</span><span class="i-code">'+c+'</span></td>'+
+      '<td style="text-align:center;font-weight:600;color:#2563eb">'+qtyOf(sToB(c)||c)+'</td>'+
+      '<td>'+(m.status||'—')+'</td><td><span class="i-pill '+(s==='fixed'?'i-p-fixed':'i-p-sel')+'">'+(s==='fixed'?'固定包含':'策略选入')+'</span></td>'+
+      '<td>'+(m.cond||'—')+'</td><td>'+(m.rule?'<span style="color:#dc2626">'+m.rule+'</span>':'—')+'</td></tr>';
+    if(hasKids&&open)kids.forEach(k=>out+=sRow(k,depth+1));
+    return out;
+  }
+  window._instRows=rows;window._instCut=cutList;window._instId=instId();window._instState=st;
+  let h='<div class="sheader"><h2>展示配置实例</h2><span class="sub">S 模型选配结果 · 穿透至 B 模型（超级BOM）后的 100% BOM · 不含定制节点走本分支</span></div>';
+  h+='<div class="i-panel"><h3>配置实例数据 <span class="tagline">S 模型选配结果 · 穿透至 B 模型（超级BOM）后的 100% BOM</span></h3><div class="i-kv">'+
+     '<div>实例编码：<b>'+window._instId+'</b></div>'+
+     '<div>来源产品：<b>S-BAT-PACK-GEN2-001</b> 乘用车二代电池包 → B：<b>BAT-PACK-GEN2-001</b></div>'+
+     '<div>路径：<b>'+(custom?'定制（审批通过）':'标准选配')+'</b></div>'+
+     '<div>S 选配项：<b style="color:#059669">'+rows.length+'</b> 项</div>'+
+     '<div>S 剔除项：<b style="color:#dc2626">'+cutList.length+'</b> 项</div>'+
+     '<div>B 实例物料：<b style="color:#2563eb">'+bs.total+'</b> 项（S 透传 <b>'+bs.fromS+'</b> · B 自动展开 <b style="color:#0891b2">'+bs.fromB+'</b>'+(bs.fromRD?' · 研发维护 <b style="color:#7c3aed">'+bs.fromRD+'</b>':'')+'）</div>'+
+     '</div></div>';
+  h+='<div class="i-panel"><h3>特征值组合</h3><div class="i-kv">'+
+     ['电芯类型','冷却方式','电压','电量'].map(f=>'<div>'+f+'：<b>'+choice[f]+'</b></div>').join('')+
+     (custom?'<div style="flex-basis:100%">定制内容：<b>（定制分支）</b></div>':'')+'</div></div>';
+  h+='<div class="i-panel"><h3>100% BOM 明细（B 模型实例） <span class="tagline">点击 ▼ 折叠/展开 · 来源列标明每行由 S 透传还是 B 自动展开</span></h3>'+
+     '<div class="i-vtabs">'+
+     '<button class="i-vt '+(window._instView==='B'?'active':'')+'" onclick="instSetView(\'B\')">B 模型实例（'+bs.total+' 项）</button>'+
+     '<button class="i-vt '+(window._instView==='S'?'active':'')+'" onclick="instSetView(\'S\')">S 模型视图（'+rows.length+' 项）</button></div>'+
+     '<div class="i-tblwrap"><table class="i-tbl"><thead><tr>'+
+     (window._instView==='B'
+       ?'<th>组件名称 / 编码</th><th style="width:64px">数量</th><th style="width:90px">来源</th><th style="width:150px">对应 S 编码</th><th style="width:170px">特征条件</th><th>挂载规则</th>'
+       :'<th>组件名称 / 编码</th><th style="width:64px">数量</th><th style="width:80px">状态</th><th style="width:80px">配置态</th><th style="width:180px">特征条件</th><th>挂载规则</th>')+
+     '</tr></thead><tbody>'+(window._instView==='B'?bRow(bInst.root,0):sRow('S-BAT-PACK-GEN2-001',0))+'</tbody></table></div></div>';
+  h+='<div class="i-panel"><h3>剔除项清单 <span class="tagline">未选入本实例的 S 编码</span></h3><div class="i-kv">'+
+     cutList.map(c=>'<div><span class="i-pill i-p-cut">'+c+'</span> '+meta[c].name+'</div>').join('')+'</div></div>';
+  return h;
+}
+function instSetView(v){window._instView=v;render();toast(v==='B'?'已切换到 B 模型实例视图':'已切换到 S 模型视图')}
+function instToggle(c){window._instOpen[c]=(window._instOpen[c]===false);render()}
+function exportInstCsv(){
+  const rows=window._instRows||[],cut=window._instCut||[],st=window._instState||{};
+  const line=['层级,编码,名称,数量,状态,配置态,特征条件,挂载规则'];
+  rows.forEach(c=>{const m=meta[c];line.push([m.level,c,m.name,qtyOf(sToB(c)||c),(m.status||'—'),(st[c]==='fixed'?'固定包含':'策略选入'),(m.cond||'—'),(m.rule||'—')].map(v=>'"'+String(v==null?'':v).replace(/"/g,'""')+'"').join(','))});
+  const blob=new Blob(['\ufeff'+line.join('\n')],{type:'text/csv;charset=utf-8'}),a=document.createElement('a');
+  a.href=URL.createObjectURL(blob);a.download=(window._instId||'instance')+'-S模型.csv';a.click();toast('已导出配置实例 CSV');
+}
+
+const STEP_NAMES=['技术确认及审核','成本测算','输出评估结果'];
+function hasCustom(){return state.cfg['电芯类型']==='定制'}
+function stepName(i){return STEP_NAMES[i]}   /* 步骤描述保持原样，分支只体现在「下一步」按钮文案 */
+const DEFAULT={电量:'100kWh',电压:'800V',电芯类型:'LFP',冷却方式:'风冷',附加功能:['低温加热','5G通讯','消防抑制']};
+let state={step:1,cfg:JSON.parse(JSON.stringify(DEFAULT)),region:'EU',checked:false,
+  addons:(function(){const o={};ADDON_KEYS.forEach(k=>{const r=REQ.base.find(x=>x[0]===k);o[k]=r?Number(r[1])||0:0});return o})()
+};
+let msgs=[];
+
+/* ==================== 通用 ==================== */
+function toast(m){const e=document.getElementById('toast');e.textContent=m;e.classList.add('show');clearTimeout(toast._t);toast._t=setTimeout(()=>e.classList.remove('show'),2200)}
+/* ---------- 无首页：直接进入技术确认工作台 ---------- */
+function goHome(){location.href='报价助手-非定制选配.html'}   /* 返回主入口 → 回到报价助手 */
+function homeCount(){document.getElementById('homeCnt').textContent=document.getElementById('homeInp').value.length+'/500'}
+function goOther(k){location.href=k==='b'?'B模型智能体.html':'S模型推导.html'}
+function sendAskDirect(t){
+  pushMsg(t,'bubble');
+  const changed=parseCfg(t);
+  setTimeout(()=>{
+    pushMsg('<span class="r">✔ 已接收需求</span><br>已载入 S 模型目录 <span class="k">S-BAT-PACK-GEN2-001</span>，按非定制选配范围进行技术确认。<br>'+
+      (changed.length?'已识别选配：<span class="k">'+changed.join('、')+'</span><br>':'')+
+      '<span class="hint">可在左侧继续输入选配要求，配置实例会实时刷新。</span>');
+    if(changed.length)render();
+  },260);
+}
+function f2(x){return Number(x).toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2})}
+function cfgText(){const c=state.cfg;return `${c.电量} / ${c.电压} / ${c.电芯类型} / ${c.冷却方式} / ${c.附加功能.length?c.附加功能.join('+'):'无附加'}`}
+
+/* 价格计算：区域基础价 + 各特征 delta（演示数据） */
+function priceCalc(){
+  const r=REGIONS[state.region];let delta=0;const items=[];
+  FEATS.forEach(f=>{
+    f.opts.forEach(o=>{
+      const hit=f.multi?state.cfg[f.k].includes(o.v):state.cfg[f.k]===o.v;
+      if(hit&&o.d){delta+=o.d;items.push({k:f.k,v:o.v,d:o.d})}
+    })
+  });
+  const net=r.base+delta;
+  return {base:r.base,delta,items,net,tax:net*r.tax,taxRate:r.tax,name:r.name};
+}
+/* 命中节点：固定恒命中；可选按条件；定制节点不参与报价 */
+function matched(){
+  return S_PRODUCTS.filter(p=>{
+    if(p.st==='定制')return false;
+    if(!p.cond.length)return true;
+    return p.cond.every(([k,v])=>{
+      const cv=state.cfg[k];
+      return Array.isArray(cv)?cv.includes(v):cv===v;
+    })
+  })
+}
+function customNodes(){return S_PRODUCTS.filter(p=>p.st==='定制')}
+function optDisabled(f,o){
+  if(f.k==='冷却方式'&&o.v==='自然冷却'&&!(state.cfg['电芯类型']==='LFP'&&state.cfg['电量']==='100kWh'))return true;
+  if(f.multi&&o.v==='低温加热'&&state.cfg['冷却方式']==='自然冷却')return true;
+  if(f.multi&&o.v==='消防抑制')return false;
+  return false;
+}
+
+/* ==================== 左侧会话 ==================== */
+function pushMsg(html,cls){msgs.push({html,cls:cls||'ai'});renderMsgs()}
+function renderMsgs(){
+  document.getElementById('msgs').innerHTML=msgs.map(m=>`<div class="msg ${m.cls}">${m.html}</div>`).join('');
+  const el=document.getElementById('msgs');el.scrollTop=el.scrollHeight;
+}
+function renderOps(){
+  const map={
+    1:`<button class="pri" onclick="next()">确认及审核</button><button onclick="rejectTech()">× 驳回</button>`,
+    2:`<button onclick="prev()">← 返回技术确认</button><button onclick="recalc()">按最新目录重算</button><button class="pri" onclick="next()">转交销售经理 →</button>`,
+    3:`<button onclick="prev()">← 返回成本测算</button><button onclick="exportResult()">导出评估结果(Word)</button><button class="pri" onclick="archive()">归档评估结果</button>`
+  };
+  document.getElementById('ops').innerHTML=map[state.step];
+}
+function rejectTech(){pushMsg('本次技术确认已<span class="r">驳回</span>，可在左侧修改选配要求后重新发起。');toast('已驳回（演示）')}
+function initMsgs(){
+  msgs=[];
+  pushMsg('<span class="hd">技术确认智能体已就绪</span><br>已载入需求文档（客户 <span class="k">VIVO</span> / 项目 锂电池 / 测算单号 CES202611260001）与 S 模型目录。<br><span class="dim">· 3 步流程：技术确认及审核 → 成本测算 → 输出评估结果<br>· 当前配置：<span class="k">'+cfgText()+'</span><br>· 定制节点 <span class="k">S-MOD-定制</span> 已排除，不参与非定制选配评估</span>','think');
+  pushMsg('已按当前选配生成 100% 配置实例，请审核；确认后进入成本测算，也可在左侧输入选配要求实时调整。');
+}
+function parseCfg(t){
+  const changed=[];
+  FEATS.forEach(f=>f.opts.forEach(o=>{
+    if(t.includes(o.v)){
+      if(f.multi){if(!state.cfg[f.k].includes(o.v)){state.cfg[f.k].push(o.v);changed.push(f.k+'='+o.v)}}
+      else if(state.cfg[f.k]!==o.v){state.cfg[f.k]=o.v;changed.push(f.k+'='+o.v)}
+    }
+  }));
+  return changed;
+}
+function sendAsk(){
+  const t=document.getElementById('ask').value.trim();if(!t)return;
+  document.getElementById('ask').value='';
+  pushMsg(t,'bubble');
+  const changed=parseCfg(t);
+  setTimeout(()=>{
+    if(changed.length){state.checked=false;render();pushMsg('已按输入更新配置：<span class="k">'+changed.join('、')+'</span><br><span class="hint">请重新校验规则后查看报价。</span>')}
+    else pushMsg('未识别到可变更的选配值。<br><span class="hint">可选特征：'+FEATS.map(f=>f.k).join(' / ')+'；附加功能可多选。</span>');
+  },260);
+}
+
+/* ==================== 渲染 ==================== */
+function renderSteps(){
+  document.getElementById('steps').innerHTML=STEP_NAMES.map((_,i)=>{const n=stepName(i);
+    const k=i+1,cls=k===state.step?'on':(k<state.step?'done':'');
+    return (i?'<span class="line"></span>':'')+`<div class="stp ${cls}" onclick="goto(${k})"><span class="n">${k<state.step?'✓':k}</span>${n}</div>`;
+  }).join('');
+}
+function render(){
+  renderSteps();renderOps();
+  const p=priceCalc();
+  document.getElementById('stCfg').textContent=`当前：${cfgText()}`;
+  const nextTxt=['下一步：成本测算 →','下一步：转交销售经理 →','完成'][state.step-1];
+  document.getElementById('btnNext').textContent=nextTxt;
+  document.getElementById('btnPrev').style.visibility=state.step===1?'hidden':'visible';
+  document.getElementById('stInfo').textContent=`正在查看第 ${state.step} 步「${stepName(state.step-1)}」`;
+  const fn=[stepInstance,stepCost,stepResult][state.step-1];
+  document.getElementById('body').innerHTML=fn();
+}
+
+/* ---- 第1步：确认需求配置（照截图） ---- */
+function reqField(k,v){return `<div class="req-f"><label>${k}</label><input value="${v}" /></div>`}
+function reqTable(cols,rows,key){
+  const th=cols.map(c=>`<th>${c}</th>`).join('');
+  const body=rows.map((r,i)=>`<tr>${r.map((v,j)=>`<td><input value="${v}" onchange="updReqRow('${key}',${i},${j},this.value)" /></td>`).join('')}<td style="width:36px"><button class="del" onclick="delReqRow('${key}',${i})" title="删除本行"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M5 6l1 14h12l1-14M10 10v6M14 10v6"/></svg></button></td></tr>`).join('');
+  return `<div class="req-tblwrap"><table class="req-tbl"><thead><tr>${th}<th style="width:28px">操作</th></tr></thead><tbody>${body}</tbody></table></div>
+  <div class="req-add" onclick="addReqRow('${key}')">＋ 新增<span class="req-cnt">共 ${rows.length} 条</span></div>`;
+}
+function updReqRow(k,i,j,v){REQ[k][i][j]=v}
+function delReqRow(k,i){REQ[k].splice(i,1);render();toast('已删除该行')}
+function addReqRow(k){REQ[k].push(REQ[k+'Cols'].map(()=>''));render();toast('已新增一行')}
+function stepConfirm(){
+  const fields=REQ.base.map(([k,v])=>reqField(k,v)).join('');
+  const card=(idx,name,src,inner)=>`<div class="req-card"><div class="rh"><span class="idx">${idx}</span><b>${name}</b><span class="tag">待确认</span><span class="sp"></span><span class="caret">⌃</span></div><div class="src">${src}</div>${inner}</div>`;
+  return `<div class="req-head"><h2 style="font-size:16px;font-weight:600">确认需求配置</h2>
+    <span class="edit" onclick="toast('演示模式：进入编辑')">查看 / 编辑</span>
+    <span class="role">第 1 步「确认需求」由销售经理负责，你是销售经理，可以完成本步。</span></div>
+  ${card(1,'测算基本信息','数据来源：需求文档（客户 VIVO / 项目名称 锂电池 / 项目编号 BJD202611813，用户依赖权威值）+ 推荐（其余未提供字段）',`<div class="req-fields">${fields}</div>`)}
+  ${card(2,'目的地信息','数据来源：需求文档（国内收货）+ 推荐（起运港 / 目的港 / 距离，用户依赖权威值）',reqTable(REQ.destCols,REQ.dest,'dest'))}
+  ${card(3,'产品信息列表','数据来源：需求文档（成品编码 91000226 / 锂电池电芯FC / 价格 30.0000）+ 推荐（其余未提供字段）',reqTable(REQ.prodCols,REQ.prod,'prod'))}
+  ${card(4,'付款里程碑信息','数据来源：推荐（需求文档未约定付款条款，按国内消费电子客户常见 30/40/20/5/5 里程碑）',reqTable(REQ.payCols,REQ.pay,'pay'))}
+  ${card(5,'物流信息','数据来源：推荐（国内点对点陆运，惠州基地→广东省东莞市，按常规车型配置）',reqTable(REQ.logCols,REQ.log,'log'))}`;
+}
+
+/* ---- 第2步：产品选配（照截图 S 模型配置预览） ---- */
+function stepCfg(){
+  const groups=Object.keys(S_DOMAIN).map(k=>{
+    const vals=S_DOMAIN[k],lock=pickLocked(k),forced=S_FORCED[k]||[];
+    const opts=vals.map(v=>{
+      const hit=lock?(forced.length?forced.indexOf(v)>=0:true):state.cfg[k]===v;
+      const cls=lock?'fixedon':(hit?'on':'');
+      const pre=v==='定制'?'':'';
+      const txt=(lock&&forced.length?'🔒 ':'')+v+(v==='定制'?'（需审批）':'');
+      const fn=lock?`toast('${k}为固定配置，销售端不可修改')`:`pickCfg('${k}','${v}')`;
+      return `<span class="pk-opt ${cls} ${v==='定制'?'approve':''}" onclick="${fn}">${txt}</span>`;
+    }).join('');
+    return `<div class="pk-card"><div class="pk-label">${k}<span class="${lock?'fix':'opt'}">${lock?'🔒 固定 · 销售端不可修改':'可选'}</span></div><div class="pk-opts">${opts}</div></div>`;
+  }).join('');
+  return `<div class="sheader"><h2>产品选配</h2><span class="sub">S 模型配置预览 · 点击可选节点可直接选配 · 灰色 = 未选入 · 🔒 = 固定</span></div>
+  <div class="pick-wrap">
+    <div class="tree-panel"><div class="tp-hd"><b>S 模型配置预览</b><span class="hint">点击可选节点可直接选配 · 灰色 = 未选入 · 🔒 = 固定</span></div>
+      <div class="tv" id="pickgraph"></div>
+      <div class="tp-ft"><span>100% BOM <b>42 行</b></span><span>命中 <b>${S_NODES.filter(n=>{const c=n.cond||[];return !c.length||c.every(x=>{const cv=state.cfg[x[0]];return Array.isArray(cv)?cv.indexOf(x[1])>=0:cv===x[1]})}).length}</b> / ${S_NODES.length} 节点</span><span class="sp"></span><span>非定制选配范围</span></div>
+    </div>
+    <div class="pick-side">
+      <div class="ch-bar">渠道权限：<b>直销 · 可定制（需审批）</b> · 默认毛利 <b>20%</b>（最低 15%）</div>
+      ${groups}
+    </div>
+  </div>`;
+}
+function pickCfg(k,v){
+  state.cfg[k]=v;state.checked=false;render();
+  toast('已按输入选配：'+k+'='+v);
+}
+function pickOpt(k,v){
+  const f=FEATS.find(x=>x.k===k);
+  if(f.multi){const a=state.cfg[k],i=a.indexOf(v);if(i>=0)a.splice(i,1);else a.push(v)}
+  else state.cfg[k]=v;
+  state.checked=false;render();
+}
+/* ---- 第3步：技术确认（规则校验 + 命中节点） ---- */
+function stepCheck(){
+  const results=RULES.map(r=>({...r,ok:r.chk(state.cfg)}));
+  const bad=results.filter(r=>!r.ok);
+  const hit=matched(),hitCnt=hit.length;
+  const rows=hit.map(n=>`<tr><td><span class="code">${n.c}</span></td><td>${n.n}</td><td><span class="pill ${n.st==='固定'?'fix':'ok'}">${n.st}</span></td><td>${n.cond.length?n.cond.map(c=>c.join('=')).join(' , '):'—'}</td><td><span class="pill ok">命中</span></td></tr>`).join('');
+  const cus=customNodes().map(n=>`<tr><td><span class="code">${n.c}</span></td><td>${n.n}</td><td><span class="pill cus">定制</span></td><td><span class="pill no">不参与报价</span></td></tr>`).join('');
+  return `<div class="sheader"><h2>规则校验与命中节点</h2><span class="sub">按 S 模型特征条件 + 规则自动求解 · 定制节点已剔除</span></div>
+  <div class="solve ${bad.length?'warn':'ok'}">${bad.length?'⚠ 发现 '+bad.length+' 条冲突，已给出自动修正建议':'✔ 配置一致（可行）· '+results.length+' 条规则全部通过'}</div>
+  <div class="card"><div class="ch"><h3>约束 / 互斥 / 推荐</h3><span class="d">来自 S 模型规则库</span></div><div class="cb">
+    <div class="res-grid">${results.map(r=>`<div class="res"><div class="top"><span class="pill ${r.ok?'ok':'no'}">${r.ok?'通过':'冲突'}</span>${r.id} · ${r.d}</div><div class="desc">${r.ok?'配置满足该规则':`<button class="btn" onclick="fixRule('${r.id}')">一键修正</button>`}</div></div>`).join('')}</div>
+  </div></div>
+  <div class="card"><div class="ch"><h3>选配求解结果</h3><span class="d">当前配置：${cfgText()}</span><span class="sp"></span><span class="d">命中 <b style="color:var(--ok)">${hitCnt}</b> / ${S_PRODUCTS.length} 节点</span></div><div class="cb">
+    <div class="kv"><b>已选参数：</b>${cfgText()}</div>
+    <table style="margin-top:10px"><thead><tr><th style="width:210px">节点编码</th><th>名称</th><th style="width:70px">配置属性</th><th style="width:180px">特征条件</th><th style="width:80px">状态</th></tr></thead><tbody>${rows}</tbody></table>
+  </div></div>
+  <div class="card"><div class="ch"><h3>定制节点（已排除）</h3><span class="d">不在非定制选配报价范围</span></div><div class="cb">
+    <table><thead><tr><th style="width:210px">节点编码</th><th>名称</th><th style="width:70px">配置属性</th><th style="width:120px">报价状态</th></tr></thead><tbody>${cus}</tbody></table>
+  </div></div>`;
+}
+function fixRule(id){
+  const r=RULES.find(x=>x.id===id);
+  if(r.fix){const m=r.fix(state.cfg);toast(m);state.checked=false;render();pushMsg('已按规则 <span class="k">'+id+'</span> 自动修正：<span class="ok">'+m+'</span>')}
+  else toast('该规则需人工确认后继续');
+}
+
+/* ---- 第2步：成本测算（按 B 模型实例零件测算 · 采购件仅材料 / 自制件含人工·制造费用·加工费） ---- */
+var LABOR_RATE=80.00, OH_RATE=105.00;   // 人工费率 / 制造费用分摊率（元/小时，示例 · 待接成本库接口）
+var COST_MAP={
+  // 采购件：仅材料
+  "CELL-LFP-200Ah":{qty:156,type:"buy",mat:185.00,proc:"外购电芯"},
+  "CELL-NCM-150Ah":{qty:120,type:"buy",mat:232.00,proc:"外购电芯"},
+  "PAD-TC-LFP-001":{qty:24,type:"buy",mat:12.60,proc:"外购硅胶件"},
+  "PAD-GAP-001":{qty:6,type:"buy",mat:15.80,proc:"外购硅胶件"},
+  "FAN-AXIAL-002":{qty:2,type:"buy",mat:86.00,proc:"外购风机"},
+  "HEAT-PTC-AIR-002":{qty:1,type:"buy",mat:168.00,proc:"外购加热器"},
+  "HEAT-PTC-LIQ-002":{qty:1,type:"buy",mat:215.00,proc:"外购加热器"},
+  "PUMP-ELEC-002":{qty:1,type:"buy",mat:198.00,proc:"外购水泵"},
+  "FUSE-150A-002":{qty:1,type:"buy",mat:45.00,proc:"外购熔断器"},
+  "FUSE-250A-002":{qty:1,type:"buy",mat:52.00,proc:"外购熔断器"},
+  "FUSE-400A-002":{qty:1,type:"buy",mat:58.00,proc:"外购熔断器"},
+  "FUSE-300A-002":{qty:1,type:"buy",mat:42.00,proc:"外购熔断器"},
+  "FUSE-500A-002":{qty:1,type:"buy",mat:48.00,proc:"外购熔断器"},
+  "FUSE-800A-002":{qty:1,type:"buy",mat:54.00,proc:"外购熔断器"},
+  "CONT-800V-002":{qty:2,type:"buy",mat:126.00,proc:"外购接触器"},
+  "CONT-400V-002":{qty:2,type:"buy",mat:98.00,proc:"外购接触器"},
+  "RELAY-PRE-002":{qty:1,type:"buy",mat:36.00,proc:"外购继电器"},
+  "RES-PRE-002":{qty:1,type:"buy",mat:22.00,proc:"外购电阻"},
+  "MSD-002":{qty:1,type:"buy",mat:68.00,proc:"外购维修开关"},
+  "NTC-10K-002":{qty:12,type:"buy",mat:8.50,proc:"外购传感器"},
+  "MOD-5G-002":{qty:1,type:"buy",mat:145.00,proc:"外购通讯模块"},
+  "FIRE-CTRL-002":{qty:1,type:"buy",mat:152.00,proc:"外购控制器"},
+  "FASTENER-KIT-002":{qty:1,type:"buy",mat:26.00,proc:"外购标准件"},
+  // 自制件：材料 + 人工 + 制造费用 + 加工费
+  "END-PLATE-LFP-001":{qty:8,type:"make",mat:36.50,loss:3,h:0.04,proc:[["端板冲压+喷涂",3.80]]},
+  "END-PLATE-NCM-001":{qty:8,type:"make",mat:38.20,loss:3,h:0.04,proc:[["端板冲压+喷涂",3.90]]},
+  "INSULATOR-NCM-001":{qty:12,type:"make",mat:6.80,loss:5,h:0.02,proc:[["绝缘片模切",1.20]]},
+  "BUS-POS-002":{qty:1,type:"make",mat:96.00,loss:2,h:0.12,proc:[["铜排折弯+镀锡",12.50]]},
+  "BUS-NEG-002":{qty:1,type:"make",mat:88.00,loss:2,h:0.12,proc:[["铜排折弯+镀锡",12.50]]},
+  "SUPPORT-INS-002":{qty:4,type:"make",mat:9.20,loss:4,h:0.03,proc:[["绝缘柱车削",2.10]]},
+  "HEATSINK-AL-001":{qty:1,type:"make",mat:64.00,loss:3,h:0.15,proc:[["散热片挤型+CNC",18.00]]},
+  "DUCT-AIR-002":{qty:1,type:"make",mat:42.00,loss:6,h:0.08,proc:[["风道注塑",6.50]]},
+  "PLATE-LIQ-002":{qty:1,type:"make",mat:156.00,loss:4,h:0.20,proc:[["液冷板钎焊+检漏",28.00]]},
+  "BRACKET-PUMP-002":{qty:2,type:"make",mat:14.50,loss:4,h:0.03,proc:[["支架冲压+喷涂",2.80]]},
+  "PDU-UPPER-002":{qty:1,type:"make",mat:52.00,loss:4,h:0.06,proc:[["上壳体钣金+喷涂",8.60]]},
+  "PCB-MASTER-002":{qty:1,type:"make",mat:118.00,loss:2,h:0.10,proc:[["SMT贴片+AOI",16.00]]},
+  "BOX-BOT-S-002":{qty:1,type:"make",mat:285.00,loss:3,h:0.45,proc:[["下箱体焊装+气密检测",36.00]]},
+  "BOX-BOT-M-002":{qty:1,type:"make",mat:326.00,loss:3,h:0.50,proc:[["下箱体焊装+气密检测",40.00]]},
+  "BOX-BOT-L-002":{qty:1,type:"make",mat:368.00,loss:3,h:0.55,proc:[["下箱体焊装+气密检测",45.00]]},
+  "BOX-TOP-002":{qty:1,type:"make",mat:118.00,loss:4,h:0.18,proc:[["上盖冲压+喷涂",12.00]]},
+  "WIRE-LOW-002":{qty:1,type:"make",mat:64.00,loss:2,h:0.22,proc:[["线束下线+压接+装配",10.00]]}
+};
+function costCalcRow(code){
+  const d=COST_MAP[code]||{qty:1,type:"make",mat:50.00,loss:3,h:0.10,proc:[["外协加工",5.00]]};
+  const qty=qtyOf(code);   // 数量与第 1 步配置实例页同源（QTY_MAP），不再用 COST_MAP 的示例 qty
+  const loss=d.loss||0;
+  const mat=d.mat*(1+loss/100);
+  const labor=d.type==="make"?d.h*LABOR_RATE:0;
+  const oh=d.type==="make"?d.h*OH_RATE:0;
+  const proc=d.type==="make"?(d.proc||[]).reduce((s,x)=>s+x[1],0):0;
+  const unit=mat+labor+oh+proc;
+  return {code:d,qty:qty,mat,labor,oh,proc,unit,sub:unit*qty,loss};
+}
+function costLeafRows(){
+  ['电芯类型','冷却方式','电压','电量'].forEach(f=>{choice[f]=state.cfg[f]});
+  const st=solve();
+  const bInst=buildBTree(st,[],choice['电芯类型']==='定制');
+  const leaves=[];
+  (function w(n){ if(!n.children.length){leaves.push(n);return} n.children.forEach(w); })(bInst.root);
+  return {leaves:leaves, root:bInst.root};
+}
+function stepCost(){
+  const {leaves, root}=costLeafRows();
+  const rows=leaves.map(n=>{
+    const c=costCalcRow(n.code);
+    return {code:n.code,name:n.name,lv:n.lv,
+      qty:c.qty,type:c.code.type,mat:c.mat,labor:c.labor,oh:c.oh,proc:c.proc,unit:c.unit,sub:c.sub};
+  });
+  window._costRows=rows;
+  const costByCode={}; rows.forEach(r=>costByCode[r.code]=r);
+  const T=rows.reduce((a,r)=>({mat:a.mat+r.mat*r.qty,labor:a.labor+r.labor*r.qty,oh:a.oh+r.oh*r.qty,proc:a.proc+r.proc*r.qty,all:a.all+r.sub}),{mat:0,labor:0,oh:0,proc:0,all:0});
+  window._costTotals=T;
+  const cmEl=(r)=>r.type==='buy'
+    ?`<span class="cm"><span class="k">材料</span><span class="n">${f2(r.mat)}</span></span>`
+    :`<span class="cm"><span class="k">材料</span><span class="n">${f2(r.mat)}</span></span><span class="cm"><span class="k">人工</span><span class="n gray">${f2(r.labor)}</span></span><span class="cm"><span class="k">制造费用</span><span class="n gray">${f2(r.oh)}</span></span><span class="cm"><span class="k">加工费</span><span class="n gray">${f2(r.proc)}</span></span>`;
+  // 递归汇总子树：叶子数 + 成本小计
+  function subAgg(n){
+    if(!n.children.length){const r=costByCode[n.code];return {cnt:1,sub:r?r.sub:0};}
+    let cnt=0,sub=0;
+    n.children.forEach(c=>{const a=subAgg(c);cnt+=a.cnt;sub+=a.sub;});
+    return {cnt:cnt,sub:sub};
+  }
+  if(!window._costOpen)window._costOpen={};
+  function costRow(n,depth){
+    const hasKids=n.children.length>0;
+    const open=window._costOpen[n.code]!==false;
+    const pad=10+depth*20;
+    const tg=hasKids?'<span class="i-tg" onclick="event.stopPropagation();costToggle(\''+n.code+'\')">'+(open?'▼':'▶')+'</span>':'<span class="i-sp"></span>';
+    const lv=n.src==='研发维护'?'RD':n.lv;
+    if(hasKids){
+      const a=subAgg(n);
+      let out='<tr class="cost-grp" onclick="costToggle(\''+n.code+'\')"><td style="padding-left:'+pad+'px">'+tg+'<span class="i-lv '+lv+'">'+lv+'</span><span class="cname">'+pesc(n.name)+'</span><span class="ccode">'+n.code+'</span><span class="grp-cnt">'+a.cnt+' 项</span></td>'+
+        '<td class="num">—</td><td><span class="grp-note">'+lv+' 分组 · 含 '+a.cnt+' 个叶子零件</span></td>'+
+        '<td class="num">—</td><td class="num" style="font-weight:600">'+f2(a.sub)+'</td></tr>';
+      if(open)n.children.forEach(c=>out+=costRow(c,depth+1));
+      return out;
+    }
+    const r=costByCode[n.code];
+    if(!r)return '';
+    return '<tr onclick="openCostDetail(\''+r.code+'\')"><td style="padding-left:'+pad+'px">'+tg+'<span class="i-lv '+lv+'">'+lv+'</span><span class="cname">'+pesc(r.name)+'</span><span class="ccode">'+r.code+'</span></td>'+
+      '<td>× '+r.qty+'</td><td>'+cmEl(r)+'</td><td class="num">'+f2(r.unit)+'</td>'+
+      '<td class="num" style="font-weight:600">'+f2(r.sub)+'</td></tr>';
+  }
+  return `<div class="sheader"><h2>成本测算</h2><span class="sub">按 B 模型配置实例的 ${rows.length} 个零件测算 · 按 L1 成品 → L2 系统 → L3 组件 → L4 零件层级展示，分组行小计自动汇总 · 点击 ▼ 折叠 / 展开</span></div>
+  <div class="cost-cards">
+    <div class="cstat"><span class="v">${rows.length}</span><span class="l">个零件<br>已测算</span></div>
+    <div class="cstat"><span class="v">${f2(T.all)}</span><span class="l">零件成本合计<br>元 / 套</span></div>
+    <div class="cstat"><span class="v">${f2(T.mat)}</span><span class="l">材料合计<br>元 / 套</span></div>
+    <div class="cstat"><span class="v">${f2(T.labor)}</span><span class="l">人工合计<br>元 / 套</span></div>
+    <div class="cstat"><span class="v">${f2(T.oh)}</span><span class="l">制造费用合计<br>元 / 套</span></div>
+    <div class="cstat"><span class="v">${f2(T.proc)}</span><span class="l">加工费合计<br>元 / 套</span></div>
+  </div>
+  <div class="card"><div class="cb" style="padding-top:6px">
+    <table class="cost-tbl"><thead><tr>
+      <th>零件（L1/L2/L3/L4 层级结构）</th><th style="width:80px">每套用量</th><th>成本构成</th><th style="width:80px" class="num">单件</th><th style="width:90px" class="num">小计</th>
+    </tr></thead><tbody>
+      ${costRow(root,0)}
+    </tbody></table>
+    <div class="kv" style="margin-top:10px">· 层级与每套用量均与第 1 步配置实例同源；分组行「小计」为其下全部叶子零件成本之和，点击分组行可折叠 / 展开。成本构成（材料 / 人工 / 费率）为示例数据，待接成本库接口。</div>
+  </div></div>
+  <div class="mask" id="costMask" onclick="if(event.target===this)closeCostDetail()"></div>`;
+}
+function costToggle(c){window._costOpen[c]=(window._costOpen[c]===false);render();}
+function openCostDetail(code){
+  const r=(window._costRows||[]).find(x=>x.code===code);
+  if(!r)return;
+  const c=costCalcRow(code),d=c.code;
+  const loss=d.loss||0;
+  const rows=[];
+  rows.push({k:'材料',fml:'单耗 × 材料单价 × (1 + 损耗率)',calc:`1 × ${f2(d.mat)} × (1 + ${loss}%)`,v:c.mat});
+  if(r.type==='make'){
+    rows.push({k:'人工',fml:'单件工时 × 人工费率',calc:`${d.h} h × ${f2(LABOR_RATE)} 元/h`,v:c.labor});
+    rows.push({k:'制造费用',fml:'单件工时 × 制造费用分摊率',calc:`${d.h} h × ${f2(OH_RATE)} 元/h`,v:c.oh});
+    (d.proc||[]).forEach(p=>rows.push({k:'加工费',fml:'外协工序：'+p[0],calc:`工序单价`,v:p[1]}));
+  }
+  const mask=document.getElementById('costMask');
+  mask.innerHTML=`<div class="modal">
+    <div class="m-hd"><h4>${pesc(r.name)} · 单件成本计算明细</h4><span class="i-code">${r.code}</span>
+      <button class="x" onclick="closeCostDetail()">✕</button></div>
+    <div class="m-bd">
+      <div class="m-kv">
+        <span>每套用量：<b>× ${r.qty}</b></span>
+        <span>材料损耗率：<b>${loss}%</b></span>
+        <span>单件工时：<b>${r.type==='make'?d.h+' h':'—'}</b></span>
+      </div>
+      <div class="m-sec">计算明细</div>
+      <table class="m-tbl"><thead><tr><th style="width:90px">成本项</th><th>计算公式</th><th>计算过程</th><th style="width:100px" class="num">金额（元）</th></tr></thead><tbody>
+        ${rows.map(x=>`<tr><td><b>${x.k}</b></td><td class="fml">${x.fml}</td><td class="fml">${x.calc}</td><td class="num">${f2(x.v)}</td></tr>`).join('')}
+      </tbody></table>
+      <div class="m-sum">
+        单件成本 ＝ ${rows.map(x=>x.k+' '+f2(x.v)).join(' ＋ ')} ＝ <b>${f2(r.unit)} 元</b><br>
+        行小计 ＝ 单件成本 ${f2(r.unit)} × 每套用量 ${r.qty} ＝ <b>${f2(r.sub)} 元</b>
+      </div>
+      <div class="m-note">· 费率为示例数据（人工 ${f2(LABOR_RATE)} 元/h、制造费用 ${f2(OH_RATE)} 元/h），待接成本库接口后按实际费率重算。</div>
+    </div></div>`;
+  mask.classList.add('on');
+}
+function closeCostDetail(){const m=document.getElementById('costMask');if(m){m.classList.remove('on');m.innerHTML=''}}
+function recalcCostRow(code){
+  const r=(window._costRows||[]).find(x=>x.code===code);
+  if(!r)return;
+  const c=costCalcRow(code);
+  r.mat=c.mat;r.labor=c.labor;r.oh=c.oh;r.proc=c.proc;r.unit=c.unit;r.sub=c.sub;
+  window._costTotals=(window._costRows||[]).reduce((a,x)=>({mat:a.mat+x.mat*x.qty,labor:a.labor+x.labor*x.qty,oh:a.oh+x.oh*x.qty,proc:a.proc+x.proc*x.qty,all:a.all+x.sub}),{mat:0,labor:0,oh:0,proc:0,all:0});
+  toast('已重算 '+code+'：单件 ¥'+f2(c.unit)+'，小计 ¥'+f2(c.sub));
+  pushMsg('已重算零件 <span class="k">'+code+'</span>：单件成本 <span class="r">¥'+f2(c.unit)+'</span>，行小计 <span class="r">¥'+f2(c.sub)+'</span>，每套合计 <span class="r">¥'+f2(window._costTotals.all)+'</span>。');
+}
+
+/* ---- 第3步：输出评估结果 ---- */
+function stepResult(){
+  const p=priceCalc(),fc=finalCalc(),d=new Date();
+  const no='EVA'+d.getFullYear()+String(d.getMonth()+1).padStart(2,'0')+String(d.getDate()).padStart(2,'0')+'-001';
+  window._resultNo=no;
+  const ok=RULES.every(r=>r.chk(state.cfg));
+  const hit=matched(),cus=customNodes();
+  return `<div class="sheader"><h2>输出评估结果</h2><span class="sub">汇总技术确认结论与成本测算结果</span></div>
+  <div class="quote">
+    <div class="q-title">技术确认评估结果</div><div class="q-sub">TECHNICAL CONFIRMATION · ${p.name} · 非定制选配</div>
+    <div class="q-sec">评估基本信息</div>
+    <div class="q-meta">
+      <span>评估单号：<b>${no}</b></span><span>评估日期：<b>${d.toISOString().slice(0,10)}</b></span>
+      <span>客户：<b>${reqVal('客户','VIVO')}</b></span><span>项目：<b>${reqVal('项目名称','锂电池')}</b></span>
+      <span>产品编码：<b>S-BAT-PACK-GEN2-001</b></span><span>区域：<b>${p.name}</b></span>
+      <span>配置：<b>${cfgText()}</b></span><span>结论：<b style="color:${ok?'var(--ok)':'var(--red)'}">${ok?'技术可行':'存在冲突，待处理'}</b></span>
+    </div>
+    <div class="q-sec">技术确认结论</div>
+    <table><thead><tr><th>校验项</th><th>结果</th><th>说明</th></tr></thead><tbody>
+      <tr><td>规则校验</td><td>${ok?'<span class="pill ok">全部通过</span>':'<span class="pill no">存在冲突</span>'}</td><td>${RULES.length} 条规则 · ${ok?'配置一致（可行）':'需回到第1步修正'}</td></tr>
+      <tr><td>S 模型命中节点</td><td><span class="pill ok">${hit.length} 项</span></td><td>按特征条件求解命中</td></tr>
+      <tr><td>定制节点</td><td><span class="pill cus">${cus.length} 项排除</span></td><td>不参与非定制选配报价，转定制流程</td></tr>
+    </tbody></table>
+    <div class="q-sec">成本测算结论</div>
+    <table><thead><tr><th>项目</th><th class="num">金额（元）</th></tr></thead><tbody>
+      <tr><td>未税目录价</td><td class="num">${f2(p.net)}</td></tr>
+      <tr><td>利润加成（8%）</td><td class="num hl-g">+ ${f2(fc.markup)}</td></tr>
+      <tr><td>客户等级让利（${fc.cust} 1%）</td><td class="num" style="color:var(--red)">− ${f2(fc.disc)}</td></tr>
+      <tr><td>未税测算价</td><td class="num hl">${f2(fc.netFinal-fc.addons)}</td></tr>
+      <tr><td>含税测算价（${((fc.taxRate-1)*100).toFixed(0)}%）</td><td class="num hl">${f2(fc.taxFinal)}</td></tr>
+    </tbody></table>
+    <div class="q-total">评估结论：<b style="color:${ok?'var(--ok)':'var(--red)'}">${ok?'技术可行，可进入后续报价流程':'技术确认未通过，请返回修正'}</b></div>
+    <div class="q-foot">说明：1) 本结果仅覆盖 S 模型非定制选配范围，定制节点不在此评估内；2) 价格为企业目录示例数据，正式结果以成本库 / 目录价接口为准；3) 本页为技术确认智能体的评估结果输出。</div>
+  </div>`;
+}
+function exportResult(){
+  const rows=window._instRows||[];
+  const txt='技术确认评估结果\n评估单号：'+(window._resultNo||'')+'\n客户：VIVO\n配置：'+cfgText()+'\n未税测算价：'+f2(finalCalc().netFinal)+'\n';
+  const blob=new Blob(['\ufeff'+txt],{type:'text/plain;charset=utf-8'}),a=document.createElement('a');
+  a.href=URL.createObjectURL(blob);a.download=(window._resultNo||'result')+'.txt';a.click();toast('已导出评估结果');
+}
+
+/* ---- 第4步：定价-利润加成 ---- */
+function finalCalc(){
+  const p=priceCalc();
+  const markup=p.net*0.08;
+  const cust=(REQ.base.find(x=>x[0]==='客户等级')||['','A'])[1];
+  const disc=cust==='A'?p.net*0.01:0;
+  const addonItems=ADDON_KEYS.filter(k=>state.addons[k]>0).map(k=>({k,v:state.addons[k]}));
+  const addons=addonItems.reduce((a,x)=>a+x.v,0);
+  const net=p.net+markup-disc+addons;
+  return {...p,markup,cust,disc,addonItems,addons,netFinal:net,taxFinal:net*p.taxRate};
+}
+function stepPrice(){
+  const p=priceCalc(),fc=finalCalc();
+  const rows=p.items.map((it,i)=>`<tr><td>${i+1}</td><td>${it.k}</td><td>${it.v}</td><td>选配 delta</td><td class="num hl-g">+ ${f2(it.d)}</td></tr>`).join('');
+  return `<div class="sheader"><h2>定价 - 利润加成</h2><span class="sub">目录基础价 + 选配 delta + 利润加成 · 客户等级 ${fc.cust} 战略让利</span></div>
+  <div class="card"><div class="ch"><h3>价格构成</h3><span class="d">目录：${p.name}</span><span class="sp"></span><span class="d">配置：${cfgText()}</span></div><div class="cb">
+    <table><thead><tr><th style="width:44px">序号</th><th style="width:130px">特征域</th><th style="width:170px">取值</th><th>价格类型</th><th style="width:150px" class="num">金额（元）</th></tr></thead>
+    <tbody><tr><td>1</td><td>目录基础价</td><td>标准配置</td><td>Base Price</td><td class="num">${f2(p.base)}</td></tr>${rows}
+    <tr class="sum-row"><td></td><td colspan="3">成本小计（未加利润 / 加价）</td><td class="num hl">${f2(p.net)}</td></tr></tbody></table>
+  </div></div>
+  <div class="card"><div class="ch"><h3>利润加成规则</h3><span class="d">演示用企业定价策略库</span></div><div class="cb">
+    <table><thead><tr><th style="width:110px">规则</th><th>说明</th><th style="width:150px" class="num">金额（元）</th></tr></thead><tbody>
+    <tr><td>基准加成</td><td>成本小计 × 8%（行业基准毛利率）</td><td class="num hl-g">+ ${f2(fc.markup)}</td></tr>
+    <tr><td>商务调整</td><td>${fc.cust} 级客户战略让利（成本小计 × -1%）</td><td class="num" style="color:var(--ok)">- ${f2(fc.disc)}</td></tr>
+    <tr class="sum-row"><td>小计</td><td>${f2(p.net)} + ${f2(fc.markup)} - ${f2(fc.disc)}</td><td class="num hl">${f2(fc.netFinal-fc.addons)}</td></tr>
+    </tbody></table>
+  </div></div>`;
+}
+function recalc(){const f=finalCalc();toast('已按 '+f.name+' 最新目录重算');pushMsg('已按 <span class="k">'+f.name+'</span> 重算：含利润加成未税 <span class="r">¥'+f2(f.netFinal-f.addons)+'</span>')}
+
+/* ---- 第5步：报价-其他加价 ---- */
+function updAddon(k,v){state.addons[k]=Number(v)||0;render()}
+function resetAddons(){ADDON_KEYS.forEach(k=>state.addons[k]=0);render();toast('已重置其他加价为 0')}
+function stepAddon(){
+  const fc=finalCalc();
+  const rows=ADDON_KEYS.map(k=>`<tr><td>${k}</td><td>需求文档带入 / 商务费用</td><td style="width:200px"><input type="number" min="0" step="0.01" value="${state.addons[k]}" onchange="updAddon('${k}',this.value)" style="width:100%;border:1px solid var(--line);border-radius:5px;padding:5px 8px;font-family:inherit;font-size:12px;text-align:right" /></td></tr>`).join('');
+  return `<div class="sheader"><h2>报价 - 其他加价</h2><span class="sub">商务费用 / 服务费率 · 自动带入「确认需求」字段，可在此调整</span></div>
+  <div class="card"><div class="ch"><h3>其他加价项</h3><span class="d">来源：测算基本信息中的商务费用字段</span></div><div class="cb">
+    <table><thead><tr><th style="width:220px">加价项</th><th>来源</th><th class="num">金额（元）</th></tr></thead><tbody>${rows}
+    <tr class="sum-row"><td>合计</td><td>其他加价合计（叠加到利润加成后价格）</td><td class="num hl">+ ${f2(fc.addons)}</td></tr></tbody></table>
+  </div></div>
+  <div class="card"><div class="ch"><h3>当前报价累计</h3></div><div class="cb">
+    <div class="kv">成本小计 ${f2(fc.net)} ＋ 利润加成 ${f2(fc.markup)} － 客户让利 ${f2(fc.disc)} ＋ 其他加价 ${f2(fc.addons)} ＝ <b style="color:var(--blue-d);font-size:15px">未税 ¥${f2(fc.netFinal)}</b></div>
+    <div class="kv">含税（${(fc.taxRate*100-100).toFixed(0)}%）：<b style="color:var(--blue-d);font-size:15px">¥${f2(fc.taxFinal)}</b></div>
+  </div></div>`;
+}
+
+/* ---- 第6步：报价方案 ---- */
+function stepPlan(){
+  const fc=finalCalc(),base=fc.base;
+  const allDelta=FEATS.reduce((a,f)=>a+f.opts.reduce((b,o)=>b+o.d,0),0);
+  const plans=[
+    {n:'方案一 · 标准型',d:'基础配置，无选配 delta',net:base+base*0.08-base*0.01,tag:''},
+    {n:'方案二 · 推荐型',d:cfgText(),net:fc.netFinal,tag:'推荐'},
+    {n:'方案三 · 增强型',d:'全选配（电量300kWh / 800V / NCM / 液冷 / 全附加）',net:base+allDelta+(base+allDelta)*0.08-(base+allDelta)*0.01+fc.addons,tag:''}
+  ];
+  return `<div class="sheader"><h2>报价方案</h2><span class="sub">基于当前选配与定价结果生成的三档方案对比</span></div>
+  <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:12px">
+    ${plans.map(p=>`<div class="card" style="margin:0;border:2px solid ${p.tag?'#93b4fd':'var(--line)'};box-shadow:${p.tag?'0 0 0 4px rgba(147,180,253,.16)':'none'}">
+      <div class="ch"><h3>${p.n}</h3><span class="sp"></span>${p.tag?'<span class="pill info">'+p.tag+'</span>':''}</div>
+      <div class="cb"><div class="kv" style="min-height:56px">${p.d}</div>
+      <div style="margin-top:10px;font-size:11px;color:var(--sub)">未税价</div>
+      <div style="font-size:19px;font-weight:700;color:var(--blue-d)">¥${f2(p.net)}</div>
+      <div style="font-size:11px;color:var(--sub);margin-top:3px">含税 ¥${f2(p.net*fc.taxRate)}</div></div>
+    </div>`).join('')}
+  </div>
+  <div class="card" style="margin-top:12px"><div class="ch"><h3>方案说明</h3></div><div class="cb">
+    <div class="kv">· 推荐型基于当前选配 ${cfgText()}，已完成技术确认与利润加成；含其他加价 ¥${f2(fc.addons)}。</div>
+    <div class="kv">· 增强型为全选配参考上限，实际报价以客户确认的配置为准。</div>
+    <div class="kv">· 三档方案均为非定制选配范围，定制节点不参与。</div>
+  </div></div>`;
+}
+
+/* ---- 第7步：输出报价单 ---- */
+function reqVal(k){const r=REQ.base.find(x=>x[0]===k);return r?r[1]:'—'}
+function stepQuote(){
+  const fc=finalCalc(),d=new Date();
+  const no='QUO'+d.getFullYear()+String(d.getMonth()+1).padStart(2,'0')+String(d.getDate()).padStart(2,'0')+'-001';
+  window._quoteNo=no;
+  return `<div class="sheader"><h2>输出报价单</h2><span class="sub">汇总确认需求、产品选配、技术确认、利润加成与其他加价结果</span></div>
+  <div class="quote">
+    <div class="q-title">产品报价单</div><div class="q-sub">PRODUCT QUOTATION · ${fc.name} · 非定制选配</div>
+    <div class="q-sec">报价基本信息</div>
+    <div class="q-meta">
+      <span>报价单号：<b>${no}</b></span><span>报价日期：<b>${d.toISOString().slice(0,10)}</b></span>
+      <span>有效期限：<b>14 天</b></span><span>币种：<b>${reqVal('币种')}</b></span>
+      <span>客户：<b>${reqVal('客户')}</b></span><span>客户等级：<b>${reqVal('客户等级')}</b></span>
+      <span>项目名称：<b>${reqVal('项目名称')}</b></span><span>测算单号：<b>${reqVal('测算单号')}</b></span>
+      <span>成品编码：<b>91000226</b></span><span>区域：<b>${fc.name}</b></span>
+    </div>
+    <div class="q-sec">产品报价明细</div>
+    <table><thead><tr><th>产品</th><th>编码</th><th>配置方案</th><th>数量</th><th class="num">未税单价</th><th class="num">含税单价</th></tr></thead>
+      <tbody><tr><td>锂电池电芯FC</td><td><span class="code">91000226</span></td><td>${cfgText()}</td><td>1 套</td><td class="num hl">${f2(fc.netFinal)}</td><td class="num hl">${f2(fc.taxFinal)}</td></tr></tbody></table>
+    <div class="q-total">未税合计：<b>¥${f2(fc.netFinal)}</b>　　含税合计（${(fc.taxRate*100-100).toFixed(0)}%）：<b>¥${f2(fc.taxFinal)}</b></div>
+    <div class="q-sec">价格构成汇总</div>
+    <table><thead><tr><th>项目</th><th>说明</th><th class="num">金额（元）</th></tr></thead><tbody>
+      <tr><td>目录基础价</td><td>标准配置</td><td class="num">${f2(fc.base)}</td></tr>
+      ${fc.items.map(i=>`<tr><td>选配 delta</td><td>${i.k} = ${i.v}</td><td class="num hl-g">+ ${f2(i.d)}</td></tr>`).join('')}
+      <tr><td>利润加成</td><td>成本小计 × 8%</td><td class="num hl-g">+ ${f2(fc.markup)}</td></tr>
+      <tr><td>客户让利</td><td>${fc.cust} 级客户 × -1%</td><td class="num" style="color:var(--ok)">- ${f2(fc.disc)}</td></tr>
+      ${fc.addonItems.map(a=>`<tr><td>其他加价</td><td>${a.k}</td><td class="num hl-g">+ ${f2(a.v)}</td></tr>`).join('')}
+      <tr class="sum-row"><td>未税合计</td><td>含税 ${f2(fc.taxFinal)}</td><td class="num hl">${f2(fc.netFinal)}</td></tr>
+    </tbody></table>
+    <div class="q-sec">付款里程碑</div>
+    <table><thead><tr><th>阶段名称</th><th>资金占用天数</th><th>计划收款比例</th><th>回款维度</th><th>货前款</th></tr></thead>
+      <tbody>${REQ.pay.map(r=>`<tr>${r.map(v=>`<td>${v}</td>`).join('')}</tr>`).join('')}</tbody></table>
+    <div class="q-foot">说明：1) 本报价仅覆盖 S 模型非定制选配范围，定制节点 S-MOD-定制 不在此报价内；2) 价格为企业目录示例数据，正式报价以成本库 / 目录价接口为准；3) 有效期 14 天，超期需重新校验目录价。</div>
+  </div>`;
+}
+function exportQuote(){toast('报价单生成中（演示）：'+(window._quoteNo||'QUO')+'.docx')}
+function archive(){toast('报价单已归档（演示）');pushMsg('报价单 <span class="k">'+(window._quoteNo||'QUO')+'</span> 已归档，可在「历史报价」中查看。')}
+
+/* ==================== 流程控制（3 步） ==================== */
+function goto(n){state.checked=true;state.step=n;render()}
+function next(){
+  const s=state.step;
+  if(s===1){
+    const bad=RULES.filter(r=>!r.chk(state.cfg));
+    if(bad.length){toast('有 '+bad.length+' 条规则冲突，请点击一键修正后再继续');return}
+    pushMsg('技术确认通过（<span class="ok">'+RULES.length+'/'+RULES.length+'</span>），命中 <span class="k">'+matched().length+'</span> 个非定制节点；定制节点 '+customNodes().length+' 个已排除，进入成本测算。');
+  }else if(s===2){
+    const f=finalCalc();pushMsg('成本测算完成：未税测算价 <span class="r">¥'+f2(f.netFinal-f.addons)+'</span>，含税 <span class="r">¥'+f2(f.taxFinal)+'</span>，已<span class="k">转交销售经理</span>，进入输出评估结果。');
+  }else{toast('流程已完成');return}
+  state.checked=true;state.step++;render();
+}
+function prev(){if(state.step>1){state.step--;render()}}
+function resetCfg(){state.cfg=JSON.parse(JSON.stringify(DEFAULT));state.checked=false;render();toast('已重置为默认选配方案')}
+function onRegion(){state.region=document.getElementById('region').value;state.checked=false;render();toast('已切换至 '+REGIONS[state.region].name)}
+document.addEventListener('keydown',e=>{if(e.key==='Enter'&&document.activeElement.id==='ask')sendAsk()});
+
+initMsgs();render();
+</script>
+</body>
+</html>
