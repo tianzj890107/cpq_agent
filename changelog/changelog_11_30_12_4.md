@@ -11,3 +11,9 @@
 - 新增「选配」下一步开发原型：`docs/prototypes/packaging-config/`（技术确认-定制选配、技术确认-非定制选配、报价助手-选配）。
 - 主目录归档：DWG 拆分工具移入 `docs/references/dwg-split-tool/`，裕同项目资料移入 `docs/references/yutong-package/`（客户资料不入库，`docs/references/` 已加入 `.gitignore`）；裕同 CPQ-POC 可行性报告归入 `docs/reports/`。
 - 分支流程切换：`ytbz` 冻结为历史分叉（报价侧演示前端），开发主线改为 `master`，新功能走 `feat/*` → MR → `master`；`fix/packaging-process-preflight` 仅保留 34 旧前端 hotfix。`scripts/push_remotes.py` 改为推送当前 `feat/*`、`fix/*` 分支（`ytbz` 仍可读，不再用于开发）。
+
+### 2026-12-01 版本定版（v0.0.1 – v0.1.0）
+
+- 按历史能力节点补记 6 个正式版本：`v0.0.1` 平台骨架、`v0.0.2` 三助手闭环、`v0.0.3` 包装技术工艺入场、`v0.0.4` 包装报价主链路首次打通、`v0.0.5` 财务回传与定价试算、`v0.1.0` 包装报价完整链路可演示（10-20 的 `947f62c`，34 长期演示基线）。
+- 每个版本写 `docs/versions/vX.Y.Z.md`（锚点提交、范围、内容、验证口径、已知缺口）并更新 `docs/versions/README.md` 索引；tag 为不可移动的 annotated tag，同时创建对应 GitLab Release。
+- `v0.1.0` 之后的工作（演示兜底、交接修复、仓库整理、分支流程切换）不并入本版，后续按 PATCH 段发 `v0.1.x`。
