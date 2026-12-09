@@ -2257,8 +2257,7 @@ def readiness_verdict(cost: Any, waiver: Any = None) -> dict:
     stale = bool(payload.get("stale"))
     stale_reasons = [_text(row) for row in (payload.get("stale_reasons") or []) if _text(row)]
     unbuilt = payload.get("built") is False
-    blocked = bool(gate.get("blocking_total") or gate.get("silent_zero_total")
-                   or unbuilt or stale)
+    blocked = not gate["formal_ready"] or unbuilt or stale
     reasons = [str(row) for row in (gate.get("reasons") or [])]
     if stale:
         reasons.append("成本依据已变化（%s），旧结论不得继续当当前成本用"
@@ -2401,10 +2400,15 @@ def compute_project(project_id: str, requirement_no: str = "", *,
                 data[key] = quantity
         for step in steps:
             estimate = demo_rows.get(step.get('part_code')) or {}
-            if not estimate.get('mock'):
+            formula_missing = bool(step.get('part_code') and packaging_process_instances.billing(step)['gap'])
+            if not estimate.get('mock') and not formula_missing:
                 continue
             params = dict(step.get('cost_parameters') or {})
             estimated_fields = []
+            if formula_missing:
+                step['formula_code'] = 'PKG-C-LABOR'
+                params['demo_formula_estimate'] = True
+                estimated_fields.append('formula_code')
             for key, value in {'machine_length': estimate.get('length_mm'), 'machine_width': estimate.get('width_mm'),
                                'imposition_count': estimate.get('imposition_count')}.items():
                 if value is not None and _num(params.get(key)) is None:
@@ -2412,6 +2416,7 @@ def compute_project(project_id: str, requirement_no: str = "", *,
                     estimated_fields.append(key)
             if _num(step.get('standard_seconds')) is None:
                 step['standard_seconds'] = packaging_demo_inputs.DEMO_STANDARD_SECONDS
+                step['time_source'] = 'poc_mock'
                 estimated_fields.append('standard_seconds')
             step['cost_parameters'] = dict(params, mock=True, demo_estimated_fields=estimated_fields)
         assumptions.append('工艺与路线沿用已确认版本，缺少的核算参数按演示口径测算。')
@@ -2713,6 +2718,9 @@ def compute_project(project_id: str, requirement_no: str = "", *,
         variables = {"labor_seconds": seconds, "labor_rate": None,
                      "overhead_seconds": 0.0, "overhead_rate": overhead_rate or 0.0,
                      "quote_quantity": quantity, "step_no": step_no}
+        demo_formula_estimate = demo_step and (step.get('cost_parameters') or {}).get('demo_formula_estimate') is True
+        if demo_formula_estimate:
+            variables['demo_formula_estimate'] = True
         if step.get('step_no') in estimated_seconds:
             variables.update(route_standard_seconds=route_seconds,
                 assembly_estimate_budget_seconds=packaging_assembly.ESTIMATE_BUDGET_SECONDS,
@@ -2757,6 +2765,8 @@ def compute_project(project_id: str, requirement_no: str = "", *,
                 "inputs": result.get("inputs") or variables, "amount": amount,
                 "min_charge_applied": min_applied, "source": "formula",
                 "source_ref": "step:%s" % step_no, "quantity_basis": "按工时"}
+        if demo_formula_estimate:
+            line['note'] = '工序缺专用计费公式，本次按演示工时与费率估算'
         usage = 1.0 if assembly_step else (_num(step.get('usage_qty')) if step.get('usage_qty') is not None else 1.0)
         line.update({'part_code':step.get('part_code'), 'section_id':step.get('section_id'),
                      'scope':step.get('scope'),'part_codes':step.get('part_codes') or [],

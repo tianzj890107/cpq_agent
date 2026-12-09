@@ -208,13 +208,20 @@ def summarize(project_id: str, ir: Optional[DesignIR], plan, *, include_details=
         result = (packaging_cost_ledger.load(project_id) if include_details else
                   packaging_cost_ledger.load(project_id, include_details=False))
         counts = result.get('counts') or {}
+        ledger = result.get('packaging_cost') or {}
+        verdict = packaging_cost.readiness_verdict(ledger)
         # 「能不能用」只有**一个**裁决源（Spec `chain-consistency-batch1.md` §2.2 / §8）：
         # 提示缺口不阻断、依据漂移（stale）阻断；账本侧的「缺件 / 零元 / 失配」照旧要求齐整。
         # 零件一件都没有（账本还没建立）不算「缺件」—— 那是 4.1 的待测算态，不在这里回答。
-        result['ready'] = bool(
+        complete = bool(
             result.get('reconciled') and counts.get('assembly_costed')
-            and not counts.get('missing') and not counts.get('zero')
-            and packaging_cost.readiness_verdict(result.get('packaging_cost'))['formal_ready'])
+            and not counts.get('missing') and not counts.get('zero'))
+        result['ready'] = complete and verdict['formal_ready']
+        if (ledger.get('source_versions') or {}).get('demo_cost_estimates') is True:
+            result['estimate_ready'] = bool(
+                complete and ledger.get('built') and not verdict['stale']
+                and not verdict['gate']['silent_zero_total']
+                and not confirm_gaps(project_id, ir, plan, result)['codes'])
         return result
     parts = _part_rows(project_id, parts_source(project_id, ir))
     assembly = _assembly_row(plan)
@@ -293,7 +300,7 @@ def confirm_gaps(project_id: str, ir: Optional[DesignIR], plan,
         if not isinstance(gap, dict):
             continue
         key = "packaging:gap:%s:%s" % (gap.get("code") or "unknown", index)
-        label = str(gap.get("message") or gap.get("code") or "包装成本证据不完整")
+        label = str(gap.get("message") or gap.get("detail") or gap.get("code") or "包装成本证据不完整")
         severity = "blocking"
         if packaging:
             from . import packaging_cost
@@ -419,7 +426,7 @@ def payload(project_id: str, ir: Optional[DesignIR], plan, review: CostReview, *
     review_dict["gaps"] = confirm_gaps(project_id, ir, plan, data)
     review_dict["cost_waiver"] = waiver_summary(review)
     covered=waiver_covers(review,review_dict['gaps']['codes'])
-    review_dict['confirmation_mode']=('internal_estimate' if review.confirmed and covered is not None
+    review_dict['confirmation_mode']=('internal_estimate' if review.confirmed and (covered is not None or data.get('estimate_ready'))
         else 'needs_reconfirmation' if review.confirmed and review_dict['gaps']['codes'] else 'confirmed' if review.confirmed else 'unconfirmed')
     requirement = store.load_requirement(project_id) or {}
     req_data = requirement.get("data") or {}

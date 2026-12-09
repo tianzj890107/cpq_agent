@@ -190,7 +190,10 @@ class DemoFlow(unittest.TestCase):
             "derived_from_drawing": True,
             "business_parts": [first, latter],
         })
-        plan = {"part_class": "packaging", "steps": [{"step_no": 10, "name": "模切"}]}
+        plan = {"part_class": "packaging", "steps": [
+            {"step_no": 10, "name": "开料", "standard_seconds": 12},
+            {"step_no": 20, "name": "模切"},
+        ]}
         recommendation = (plan, {"summary": {}})
         queued = []
 
@@ -298,12 +301,36 @@ class DemoFlow(unittest.TestCase):
         self.assertEqual(BOX, packaging_match.load_box_match(PID, REQ_NO)['confirmed_box_type'])
         packaging_match.run_box_match(PID, REQ_NO)
         self.assertFalse(packaging_match.load_box_match(PID, REQ_NO)['stale'])
+        normal = packaging_cost.build_cost(PID, REQ_NO)
+        self.assertTrue(any(gap['code'] == 'process_formula_missing' for gap in normal['gaps']))
+        confirmed_route = packaging_route.load_route(PID, REQ_NO)
+        finance = {'username': 'fixture-fi', 'role': 'finance_manager'}
         with mock.patch.object(packaging_demo_inputs, 'prepare_processes', side_effect=AssertionError('工艺已确认')):
-            result = packaging_demo_flow.run(PID, actor={'username': 'fixture-fi', 'role': 'finance_manager'})
+            result = packaging_demo_flow.run(PID, actor=finance)
         self.assertEqual(2, result['cost_projection']['counts']['parts_costed'])
         before_retry = packaging_cost.load_cost(PID, REQ_NO)
         self.assertTrue(before_retry['built'])
         self.assertFalse(before_retry['stale'])
+        self.assertFalse(any(gap['code'] == 'process_formula_missing' for gap in before_retry['gaps']))
+        estimated = [line for line in before_retry['items'] if line.get('part_name') == '开料']
+        self.assertEqual(2, len(estimated))
+        for line in estimated:
+            self.assertGreater(line['amount'], 0)
+            self.assertEqual('PKG-C-LABOR', line['formula_code'])
+            inputs = json.loads(line['inputs_json'])
+            self.assertTrue(inputs['demo_formula_estimate'])
+            self.assertEqual(12, inputs['labor_seconds'])
+        self.assertEqual(confirmed_route, packaging_route.load_route(PID, REQ_NO))
+        confirm_url = '/api/projects/{project_id}/cost-review/confirm'
+        app.add_api_route(confirm_url, main.confirm_cost_review, methods=['POST'])
+        app.dependency_overrides[main.current_user] = lambda: finance
+        with TestClient(app) as client, mock.patch.object(store, 'load_meta', return_value={'project_id': PID}):
+            response = client.post(confirm_url.format(project_id=PID), json={})
+        self.assertEqual(200, response.status_code, response.text)
+        confirmed_cost = response.json()
+        self.assertTrue(confirmed_cost['estimate_ready'])
+        self.assertFalse(confirmed_cost['ready'])
+        self.assertEqual('internal_estimate', confirmed_cost['review']['confirmation_mode'])
         retry = integration.send_to_finance(PID, ACTOR, target_type='user', target_user_id='9')
         self.assertEqual('fixture-finance', retry.finance_handoff.task_id)
         self.assertEqual(before_retry, packaging_cost.load_cost(PID, REQ_NO))

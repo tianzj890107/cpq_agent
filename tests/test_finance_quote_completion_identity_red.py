@@ -144,6 +144,8 @@ setImmediate(()=>{if(events.length!==1 || events[0].action!=='sendCostReviewToQu
 const cost={has_gaps:true,gaps:[{code:'estimated_time'}]};
 const ready=crPackagingCostNotice({packaging_cost:cost,ready:true,reconciled:true});
 if(ready.includes('部分成本') || !ready.includes('估算') || !ready.includes('正式报价'))process.exit(1);
+const estimate=crPackagingCostNotice({packaging_cost:cost,ready:false,estimate_ready:true,reconciled:true});
+if(estimate!==ready)process.exit(4);
 if(!crPackagingCostNotice({packaging_cost:cost,ready:false,reconciled:false}).includes('部分成本'))process.exit(2);
 if(!crPackagingCostNotice({packaging_cost:{...cost,stale:true},ready:true,reconciled:true}).includes('重新测算'))process.exit(3);
 '''
