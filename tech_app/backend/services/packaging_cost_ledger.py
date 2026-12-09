@@ -179,9 +179,17 @@ def project(doc, ledger, *, include_details=True, detail_part_id=None):
         errors.append('part_amount_exceeds_category_total')
     expenses = _breakdown(project_values)
     audit_items=[]
+    estimated_operations = 0
+    estimated_amount = 0.0
     for item in ledger.get('items') or []:
         try:inputs=json.loads(item.get('inputs_json') or '{}')
         except (TypeError,ValueError):inputs={}
+        if inputs.get('demo_formula_estimate') is True and _number(item.get('amount')) is not None:
+            amount = packaging_cost.apply_loss(item['amount'], item.get('loss_rate'),
+                category=item.get('cost_category'),
+                loss_base_scope=ledger.get('loss_base_scope') or packaging_cost.DEFAULT_LOSS_BASE_SCOPE)
+            estimated_amount += _number(amount) or 0.0
+            estimated_operations += 1
         audit_items.append({'part_code':item.get('part_code'),'name':item.get('part_name') or inputs.get('name'),
             'amount':item.get('amount'),'category':item.get('cost_category'),
             'formula_code':item.get('formula_code'),'min_charge_applied':bool(item.get('min_charge_applied')),
@@ -207,6 +215,8 @@ def project(doc, ledger, *, include_details=True, detail_part_id=None):
         'display_version': display_version,
         'unit_cost':final['total'], 'raw_unit_cost':raw_unit_cost, 'quote_quantity':_number(ledger.get('quote_quantity')),
         'order_total_cost':money_total(final['total'], _number(ledger.get('quote_quantity'))) if _number(ledger.get('quote_quantity')) else None,
+        'process_formula_estimate': {'rows': estimated_operations, 'unit_amount': estimated_amount,
+                                     'cost_share': estimated_amount / raw_unit_cost if raw_unit_cost > 0 else 0.0},
         'cost_unit':'元/只', 'expense_policy':policy,
         'cost_audit':{'largest_items':audit_items[:10],
             'minimum_charge_rows':sum(r['min_charge_applied'] for r in audit_items),
@@ -282,7 +292,7 @@ def part_view(project_id, code, view=None):
 
 
 def rebuild_part(project_id, code, actor):
-    from . import packaging_cost, packaging_parts, packaging_layout
+    from . import packaging_cost, packaging_demo_flow, packaging_parts, packaging_layout
     doc = packaging_parts.load_business_parts(project_id) or {}
     try:
         active = packaging_layout.active_business_document(doc)
@@ -291,7 +301,8 @@ def rebuild_part(project_id, code, actor):
     if len(doc.get('scheme_labels') or []) > 1 and not any(
             r.get('business_part_code') == code for r in active.get('business_parts') or []):
         raise packaging_cost.CostError('此零件属于未采用方案，不计入当前整单成本',409,'packaging_part_inactive_scheme')
-    packaging_cost.build_cost(project_id, actor=actor)
+    packaging_cost.build_cost(project_id, actor=actor,
+                              demo_estimates=packaging_demo_flow.enabled(project_id))
     return part_view(project_id, code)
 
 

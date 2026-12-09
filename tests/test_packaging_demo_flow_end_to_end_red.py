@@ -170,6 +170,28 @@ class DemoFlow(unittest.TestCase):
         finally:
             other.close()
 
+    def test_new_parts_with_no_library_or_saved_processes_can_complete_internal_cost(self):
+        from tech_app.backend.services import da_process_routing, packaging_demo_flow
+        from tech_app.backend.services import cost_flow
+
+        self._prepare_project()
+        doc = packaging_parts.load_business_parts(PID)
+        for part in doc['business_parts']:
+            self.assertFalse(packaging_parts.load_part_process(PID, part['business_part_code']))
+        actor = {'username': 'fixture-fi', 'role': 'finance_manager'}
+        model = mock.Mock(side_effect=TimeoutError('模型暂不可用'))
+        with mock.patch.object(da_process_routing, 'for_row', return_value={'status': 'not_found'}):
+            result = packaging_demo_flow.run(PID, actor=actor, run_model=model)
+        self.assertEqual(2, model.call_count)
+        self.assertTrue(all(row['process_origin'] == 'demo_rule_fallback'
+                            for row in result['processes']['results']))
+        self.assertEqual(2, result['cost_projection']['counts']['parts_costed'])
+        self.assertFalse(result['handoff_package']['publishable'])
+        with mock.patch.object(store, 'load_meta', return_value={'project_id': PID}):
+            review = cost_flow.confirm_review(PID, actor)
+        self.assertTrue(review['estimate_ready'])
+        self.assertEqual('internal_estimate', review['review']['confirmation_mode'])
+
     def test_first_batch_remains_confirmable_after_a_later_part_triggers_demo_preparation(self):
         from cpq_packaging_quote import PricingError, demo_completion_eligible, price
         from fastapi import FastAPI
@@ -193,6 +215,13 @@ class DemoFlow(unittest.TestCase):
         plan = {"part_class": "packaging", "steps": [
             {"step_no": 10, "name": "开料", "standard_seconds": 12},
             {"step_no": 20, "name": "模切"},
+            {"step_no": 30, "name": "纸张机裱", "standard_seconds": 20},
+            {"step_no": 40, "name": "覆层热贴合", "standard_seconds": 18,
+             "cost_parameters": {"billing_suggestion": {
+                 "formula_code": "PKG-C-LAMINATION", "reason": "将已知保护膜热贴到面纸上"}}},
+            {"step_no": 50, "name": "局部金属箔转印", "standard_seconds": 15,
+             "cost_parameters": {"billing_suggestion": {
+                 "formula_code": "PKG-C-HOT-STAMP-FLAT", "reason": "使用平压设备转印金属箔"}}},
         ]}
         recommendation = (plan, {"summary": {}})
         queued = []
@@ -203,6 +232,7 @@ class DemoFlow(unittest.TestCase):
 
         async def submit_both():
             for row in (first, latter):
+                self.assertFalse(packaging_parts.load_part_process(PID, row['business_part_code']))
                 await main.packaging_business_part_process(
                     PID, row["business_part_code"], note="", attachments=[], user=ACTOR,
                 )
@@ -303,6 +333,8 @@ class DemoFlow(unittest.TestCase):
         self.assertFalse(packaging_match.load_box_match(PID, REQ_NO)['stale'])
         normal = packaging_cost.build_cost(PID, REQ_NO)
         self.assertTrue(any(gap['code'] == 'process_formula_missing' for gap in normal['gaps']))
+        self.assertTrue(any('可核对推荐公式 PKG-C-MOUNTING' in gap.get('detail', '')
+                            for gap in normal['gaps']))
         confirmed_route = packaging_route.load_route(PID, REQ_NO)
         finance = {'username': 'fixture-fi', 'role': 'finance_manager'}
         with mock.patch.object(packaging_demo_inputs, 'prepare_processes', side_effect=AssertionError('工艺已确认')):
@@ -320,6 +352,24 @@ class DemoFlow(unittest.TestCase):
             inputs = json.loads(line['inputs_json'])
             self.assertTrue(inputs['demo_formula_estimate'])
             self.assertEqual(12, inputs['labor_seconds'])
+        for name, formula_category, basis in (
+            ('纸张机裱', 'mounting', 'operation_name'),
+            ('覆层热贴合', 'lamination', 'ai_recommendation'),
+        ):
+            rows = [line for line in before_retry['items'] if line.get('part_name') == name]
+            self.assertEqual(2, len(rows))
+            for line in rows:
+                self.assertEqual(formula_category, line['cost_category'])
+                self.assertGreater(line['amount'], 0)
+                self.assertEqual(basis, json.loads(line['inputs_json'])['process_formula_source'])
+        incomplete = [line for line in before_retry['items'] if line.get('part_name') == '局部金属箔转印']
+        self.assertEqual(2, len(incomplete))
+        for line in incomplete:
+            self.assertEqual('PKG-C-LABOR', line['formula_code'])
+            self.assertGreater(line['amount'], 0)
+            inputs = json.loads(line['inputs_json'])
+            self.assertEqual('PKG-C-HOT-STAMP-FLAT', inputs['process_formula_candidate'])
+            self.assertIn('hot_area_mm2', inputs['process_formula_fallback_reason'])
         self.assertEqual(confirmed_route, packaging_route.load_route(PID, REQ_NO))
         confirm_url = '/api/projects/{project_id}/cost-review/confirm'
         app.add_api_route(confirm_url, main.confirm_cost_review, methods=['POST'])
@@ -331,6 +381,8 @@ class DemoFlow(unittest.TestCase):
         self.assertTrue(confirmed_cost['estimate_ready'])
         self.assertFalse(confirmed_cost['ready'])
         self.assertEqual('internal_estimate', confirmed_cost['review']['confirmation_mode'])
+        self.assertEqual(4, confirmed_cost['process_formula_estimate']['rows'])
+        self.assertGreater(confirmed_cost['process_formula_estimate']['cost_share'], 0)
         retry = integration.send_to_finance(PID, ACTOR, target_type='user', target_user_id='9')
         self.assertEqual('fixture-finance', retry.finance_handoff.task_id)
         self.assertEqual(before_retry, packaging_cost.load_cost(PID, REQ_NO))
@@ -344,6 +396,14 @@ class DemoFlow(unittest.TestCase):
         self.assertTrue(packaging_process_confirmation.status(PID)['confirmed'])
         self.assertEqual(approved, store.load_requirement(PID))
         self.assertEqual(current, packaging_parts.load_business_parts(PID))
+
+        from tech_app.backend.services import packaging_cost_ledger
+
+        refreshed = packaging_cost_ledger.rebuild_part(PID, first['business_part_code'], finance)
+        self.assertTrue(refreshed['analysis'])
+        refreshed_cost = packaging_cost.load_cost(PID, REQ_NO)
+        self.assertTrue(refreshed_cost['source_versions']['demo_cost_estimates'])
+        self.assertEqual(before_retry['total_cost'], refreshed_cost['total_cost'])
 
         with mock.patch.object(kb_repo, 'packaging_process_templates', return_value=[{
             'box_type_code': BOX, 'step_name': '模切', 'standard_seconds': 777,

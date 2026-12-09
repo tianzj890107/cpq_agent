@@ -7,6 +7,55 @@ from tech_app.backend.models.ir import Part
 from tech_app.backend.models.process import ProcessOutline, OutlineStep, ProcessType
 
 class DemoNativeAndAnalogy(unittest.TestCase):
+    def test_new_part_model_recommends_only_existing_formula_ids(self):
+        from tech_app.backend.services import packaging_manufacturing, packaging_process_instances
+
+        def model(prompt, messages, schema):
+            self.assertIn('PKG-C-MOUNTING', prompt)
+            return schema(part_id='new', steps=[
+                {'step_no': 10, 'name': '覆层热贴合', 'type': 'surface',
+                 'billing_suggestion': {'formula_code': 'PKG-C-MOUNTING', 'reason': '两层纸张压贴'}},
+                {'step_no': 20, 'name': '丝印UV', 'type': 'surface',
+                 'billing_suggestion': {'formula_code': 'PKG-C-PRINT-UV', 'reason': '模型误选了 UV 印刷'}},
+                {'step_no': 30, 'name': '磁性定位', 'type': 'assembly',
+                 'billing_suggestion': {'formula_code': 'PKG-C-NOT-IN-CATALOG', 'reason': '目录外候选'}},
+            ])
+
+        part = Part(part_id='new', name='未入库饰面件', industry='packaging')
+        plan, coverage = packaging_manufacturing.outline(part, lookup={'status': 'not_found'}, run=model)
+        steps = [step.model_dump() for step in plan.steps]
+        self.assertEqual('packaging_model_recommendation', coverage['process_origin'])
+        recommendation = packaging_process_instances.recommend_formula(steps[0])
+        self.assertEqual('PKG-C-MOUNTING', recommendation['formula_code'])
+        self.assertEqual('ai_recommendation', recommendation['source'])
+        self.assertEqual({}, packaging_process_instances.recommend_formula(steps[1]))
+        self.assertEqual({}, packaging_process_instances.recommend_formula(steps[2]))
+
+    def test_similar_part_only_inherits_formula_for_same_operation(self):
+        from tech_app.backend.services import packaging_process_instances
+
+        step = {'name': '纸张覆合', 'operation_code': 'OP-MOUNT'}
+        lookup = {'status': 'matched', 'reference_routes': [{'steps': [
+            {'operation_name': '覆膜', 'operation_code': 'OP-LAMINATION'},
+            {'operation_name': '机裱', 'operation_code': 'OP-MOUNT'},
+        ]}]}
+        self.assertEqual('reference_operation', packaging_process_instances.recommend_formula(step, lookup)['source'])
+        self.assertEqual('PKG-C-MOUNTING', packaging_process_instances.recommend_formula(step, lookup)['formula_code'])
+        self.assertEqual({}, packaging_process_instances.recommend_formula({'name': '全新特殊工序'}, lookup))
+        lookup['reference_routes'][0]['steps'].append({
+            'operation_name': '覆膜', 'operation_code': 'OP-MOUNT'})
+        self.assertEqual('reference_conflict', packaging_process_instances.recommend_formula(step, lookup)['source'])
+
+    def test_new_part_can_generate_estimated_process_when_model_is_unavailable(self):
+        part = Part(part_id='new', name='未入库纸板', industry='packaging')
+        run = Mock(side_effect=TimeoutError('模型不可用'))
+        plan, coverage = demo.demo_process_plan(part, {'status': 'not_found', 'routes': []},
+            {'length_mm': 210, 'width_mm': 150}, run=run, allow_fallback=True)
+        run.assert_called_once()
+        self.assertEqual('demo_rule_fallback', coverage['process_origin'])
+        self.assertEqual(['开料', '检验'], [step['name'] for step in plan['steps']])
+        self.assertTrue(plan['steps'][0]['cost_parameters']['demo_formula_estimate'])
+
     def test_unknown_material_estimate_has_explicit_label_not_empty_gate_input(self):
         value=demo.demo_inputs_for({'name':'未分类部件','business_part_code':'p'}, {},materials=[],allow_estimates=True)
         self.assertTrue(value['ok'])

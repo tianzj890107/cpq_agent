@@ -261,7 +261,7 @@ def run(project_id, *, actor, run_model=None, progress=None):
         packaging_route.confirm_route(project_id,req_no,actor=actor)
         sync_integration(project_id,actor,packaging_route.load_route(project_id,req_no))
         report('同一公式账计算全部零件与项目成本')
-        packaging_cost.build_cost(project_id,req_no,actor=actor)
+        packaging_cost.build_cost(project_id,req_no,actor=actor,demo_estimates=True)
     projection=packaging_cost_ledger.load(project_id)
     if not projection['ready']: raise ValueError('demo_cost_incomplete:'+str(projection['counts'])+str(projection['reconciliation_errors']))
     report('生成交接包与报价草稿，不发布正式报价')

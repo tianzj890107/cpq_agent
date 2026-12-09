@@ -1,6 +1,7 @@
 """One manufacturing operation instance -> one controlled billing decision."""
 import hashlib
 import json
+import unicodedata
 
 from .packaging_part_route_match import is_external_part
 
@@ -24,6 +25,78 @@ ALIASES = {
     '胶水':'PKG-C-GLUE', '手裱':'PKG-C-LABOR', '组装':'PKG-C-LABOR',
     '包盒':'PKG-C-LABOR','检验':'PKG-C-LABOR','清洁包装':'PKG-C-LABOR',
 }
+
+_EQUIVALENT_OPERATIONS = {
+    '啤切': '模切', '面纸啤切': '面纸模切',
+    '纸张机裱': '机裱', '自动机裱': '机裱',
+    '纸张覆膜': '覆膜', '哑膜覆合': '覆哑膜',
+}
+_DISTINCT_CATEGORIES = {
+    '丝印': 'silk_screen', '上光': 'varnish', '击凸': 'emboss_deboss',
+    '击凹': 'emboss_deboss', '压凹凸': 'emboss_deboss', '烫金': 'hot_stamp_flat',
+    '开料': 'cutting', '热压成型': 'forming', '修边': 'trimming',
+}
+
+
+def _operation_key(name):
+    return ''.join(unicodedata.normalize('NFKC', str(name or '')).casefold().split())
+
+
+def _named_formula(name):
+    key = _operation_key(name)
+    for alias, canonical in _EQUIVALENT_OPERATIONS.items():
+        if _operation_key(alias) == key:
+            return ALIASES[canonical]
+    return next((code for alias, code in ALIASES.items() if _operation_key(alias) == key), '')
+
+
+def recommend_formula(step, lookup=None):
+    """Find a catalog formula for an internal trial without editing the confirmed operation."""
+    from . import packaging_cost
+
+    name = step.get('step_name') or step.get('name') or ''
+    operation = _operation_key(name)
+    direct = _named_formula(name)
+    if direct:
+        return {'formula_code': direct, 'source': 'operation_name', 'reason': str(name)}
+
+    distinct = next((category for marker, category in _DISTINCT_CATEGORIES.items()
+                     if _operation_key(marker) in operation), '')
+
+    def usable(code):
+        if not isinstance(code, str) or not code.startswith('PKG-C-') or code in ('PKG-C-LABOR', 'PKG-C-MATERIAL'):
+            return False
+        entry = packaging_cost.FORMULA_CATALOG.get(code) or {}
+        return bool(entry) and (not distinct or entry['cost_category'] == distinct)
+
+    lookup = lookup or {}
+    operation_code = str(step.get('operation_code') or '').strip()
+    reference_formulas = {}
+    if lookup.get('status') not in ('unavailable', 'external'):
+        for route in (lookup.get('reference_routes') or []) + (lookup.get('routes') or []):
+            for reference in route.get('steps') or []:
+                reference_name = reference.get('operation_name') or reference.get('step_name') or reference.get('name')
+                same_code = operation_code and str(reference.get('operation_code') or '').strip() == operation_code
+                if not (same_code or (operation and _operation_key(reference_name) == operation)):
+                    continue
+                code = reference.get('formula_code') or _named_formula(reference_name)
+                if usable(code):
+                    reference_formulas[code] = str(reference_name or operation_code)
+    if len(reference_formulas) == 1:
+        code, reference_name = next(iter(reference_formulas.items()))
+        return {'formula_code': code, 'source': 'reference_operation', 'reason': reference_name}
+    if len(reference_formulas) > 1:
+        return {'source': 'reference_conflict', 'reason': '同一工序的参考公式不一致'}
+
+    suggestion = (step.get('cost_parameters') or {}).get('billing_suggestion') or {}
+    if not isinstance(suggestion, dict):
+        return {}
+    code = suggestion.get('formula_code')
+    reason = str(suggestion.get('reason') or '').strip()[:240]
+    if reason and usable(code):
+        return {'formula_code': code, 'source': 'ai_recommendation', 'reason': reason}
+    return {}
+
 
 def billing(step):
     from . import packaging_cost as cost

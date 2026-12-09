@@ -9882,9 +9882,14 @@ async def packaging_business_part_process(
             tasks.report_progress('DA 工艺路线：' + str(da_lookup.get('notice') or da_lookup.get('status')))
             sections = []
             def recommend(part, **kwargs):
-                if automatic_demo:
-                    demo_inputs=row.get('poc_inputs') or {}
-                    return packaging_demo_inputs.demo_process_plan(part,kwargs.get('lookup') or {},demo_inputs,allow_fallback=True,
+                needs_demo_generation = (
+                    doc.get('derived_from_drawing') is True and doc.get('auto_geometry_inputs') is not False
+                    and da_lookup.get('status') != 'external'
+                    and (da_lookup.get('status') != 'matched' or da_lookup.get('match_method') == 'feature_similarity'))
+                if automatic_demo or needs_demo_generation:
+                    demo_inputs = row.get('poc_inputs') or {
+                        'length_mm': inputs.get('size_length'), 'width_mm': inputs.get('size_width')}
+                    return packaging_demo_inputs.demo_process_plan(part,da_lookup,demo_inputs,allow_fallback=True,
                         note=kwargs.get('note') or '',attachments=kwargs.get('attachments') or [])
                 return process.outline_process(part,**kwargs)
             note_text = _packaging_business_part_process_note(inputs, note) + '\n' + da_process_routing.grounding(da_lookup)

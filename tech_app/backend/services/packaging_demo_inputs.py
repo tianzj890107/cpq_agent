@@ -216,10 +216,11 @@ def demo_process_plan(part, lookup, inputs, *, run=None, allow_fallback=False, n
     for step in payload['steps']:
         decision=packaging_process_instances.billing({'step_name':step.get('name'),
             'formula_code':step.get('formula_code')})
+        parameters=dict(step.get('cost_parameters') or {})
         if decision['gap']:
             step['formula_code']='PKG-C-LABOR'
+            parameters['demo_formula_estimate'] = True
             step['note']=(step.get('note') or '')+'；无专用计费公式，演示按工时估算，不是标准加工单价'
-        parameters=dict(step.get('cost_parameters') or {})
         parameters.update(mock=True,source='demo_process_parameters',
             machine_length=inputs.get('length_mm'),machine_width=inputs.get('width_mm'),
             imposition_count=1.,labor_rate=DEMO_LABOR_RATE)
@@ -312,6 +313,7 @@ def prepare_processes(project_id, *, actor='', run=None):
                 'business_parts_id':doc.get('business_parts_id'),
                 'business_part_input_fingerprint':packaging_conclusions.part_input_fingerprint(row, doc),
                 'process_origin':coverage.get('process_origin'),
+                'lookup':coverage.get('original_lookup') or coverage.get('route_lookup') or {},
                 'cost_parameters':{'mock':True,'source':'demo_process_parameters'},
                 'actor':actor,'mock':True})
             results.append({'part_code':code,'match_method':lookup.get('match_method'),

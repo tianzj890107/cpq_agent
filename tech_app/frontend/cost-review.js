@@ -597,6 +597,9 @@ function crCostDetailHtml(row) {
     refund_threshold:'返还门槛',min_freight:'最低运费',pallet_freight:'单托运费',units_per_pallet:'每托装数',loading_rate:'装载率',
     gsm_source:'克重来源',material_code:'物料编码',rate_code:'费率编号',source:'来源',source_ref:'来源依据',
     formula_code:'公式编号',formula_version:'公式版本',value:'取值',note:'说明',reason:'原因',quantity:'数量',unit:'单位',
+    process_formula_candidate:'推荐公式编号',process_formula_source:'公式推荐来源',
+    process_formula_reason:'公式推荐依据',process_formula_fallback_reason:'工时暂估原因',
+    demo_formula_estimate:'工时暂估',
     amount:'金额',loss_rate:'损耗率',part_code:'零件编号',part_codes:'关联零件',scope:'费用范围',
     cut_size_source:'开料尺寸来源',cut_allowance_mm:'开料长/宽余量（毫米）',price_unit:'材料价格单位',price_unit_status:'价格单位依据',
     loss_rate_source:'损耗率来源',loss_material_part_codes:'损耗依据材料编号',
@@ -624,7 +627,8 @@ function crCostDetailHtml(row) {
     assembly_budget_estimate:'整盒工时预算分配',parent_material_consensus:'本零件材料损耗一致继承',
     material_loss_unresolved:'本零件材料损耗不一致或有缺失',material_link_missing:'未找到关联材料',
     invalid_process_factor:'工序专用损耗因子无效',inferred_from_part_name:'按零件名称推定',
-    requirement:'需求单'};
+    requirement:'需求单',operation_name:'工序名称匹配',reference_operation:'同一库内工序',
+    ai_recommendation:'根据工艺建议匹配公式'};
   const knownText = (value, extra={}) => String(value ?? '').replace(/\b[A-Za-z_][A-Za-z0-9_]*\b/g,
     word => extra[word] || labels[word] || words[word] || word);
   const valueText = (value, dictionary=labels, unnamed=new Map()) => {
@@ -958,7 +962,11 @@ function crPackagingCostNotice(data) {
   const cost=data?.packaging_cost || {};
   if (cost.stale) return '包装成本依据已变化，需要重新测算；当前金额不能作为正式报价。';
   if ((data?.ready || data?.estimate_ready) && data?.reconciled && !data?.quantity_mismatch) {
-    return `全部零件与整单已完成估算测算；保留 ${(cost.gaps || []).length} 项来源/估算提示，不能作为正式报价。`;
+    const estimate = data.process_formula_estimate;
+    const detail = estimate?.rows > 0
+      ? `其中 ${estimate.rows} 道工序按工时暂估，${crMoney(estimate.unit_amount)} 元/只，占整单成本 ${(Number(estimate.cost_share) * 100).toFixed(1)}%。`
+      : '';
+    return `全部零件与整单已完成估算测算；保留 ${(cost.gaps || []).length} 项来源/估算提示，不能作为正式报价。` + detail;
   }
   return `包装成本有 ${(cost.gaps || []).length} 项缺口，当前仅为部分成本草稿，不能作为正式报价。`;
 }

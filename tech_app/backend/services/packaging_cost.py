@@ -2391,6 +2391,30 @@ def compute_project(project_id: str, requirement_no: str = "", *,
     demo_enabled = data.get('poc_demo') is True and demo_doc.get('poc_demo') is True
     gaps: list = []
     assumptions: list = []
+    lookups = {}
+
+    def recommend_operation_formula(step):
+        code = step.get('part_code')
+        if code and code not in lookups:
+            lookups[code] = (packaging_parts.load_part_process(project_id, code) or {}).get('lookup') or {}
+        return packaging_process_instances.recommend_formula(step, lookups.get(code))
+
+    def estimate_operation_labor(step, reason):
+        if not demo_estimates or not step.get('part_code'):
+            return False
+        params = dict(step.get('cost_parameters') or {})
+        original_formula = step.get('formula_code')
+        if original_formula and original_formula != 'PKG-C-LABOR':
+            params.setdefault('process_formula_candidate', original_formula)
+        step['formula_code'] = 'PKG-C-LABOR'
+        seconds = _num(step.get('standard_seconds'))
+        if seconds is None or not math.isfinite(seconds) or seconds <= 0:
+            step['standard_seconds'] = packaging_demo_inputs.DEMO_STANDARD_SECONDS
+            step['time_source'] = 'poc_mock'
+        step['cost_parameters'] = dict(params, mock=True,
+                                       demo_formula_estimate=True, process_formula_fallback_reason=reason)
+        return True
+
     if demo_estimates:
         from . import packaging_demo_inputs
         demo_enabled = True
@@ -2399,15 +2423,26 @@ def compute_project(project_id: str, requirement_no: str = "", *,
             if _num(data.get(key)) is None:
                 data[key] = quantity
         for step in steps:
-            estimate = demo_rows.get(step.get('part_code')) or {}
-            formula_missing = bool(step.get('part_code') and packaging_process_instances.billing(step)['gap'])
+            code = step.get('part_code')
+            estimate = demo_rows.get(code) or {}
+            params = dict(step.get('cost_parameters') or {})
+            formula_missing = bool(code and (packaging_process_instances.billing(step)['gap']
+                                             or params.get('demo_formula_estimate')))
             if not estimate.get('mock') and not formula_missing:
                 continue
-            params = dict(step.get('cost_parameters') or {})
             estimated_fields = []
             if formula_missing:
-                step['formula_code'] = 'PKG-C-LABOR'
-                params['demo_formula_estimate'] = True
+                recommendation = recommend_operation_formula(step)
+                recommended = recommendation.get('formula_code')
+                if recommended:
+                    step['formula_code'] = recommended
+                    params.pop('demo_formula_estimate', None)
+                    params.update(process_formula_candidate=recommended,
+                                  process_formula_source=recommendation['source'],
+                                  process_formula_reason=recommendation['reason'])
+                else:
+                    estimate_operation_labor(step, recommendation.get('reason') or '没有适用的工序计费公式')
+                    params.update(step['cost_parameters'])
                 estimated_fields.append('formula_code')
             for key, value in {'machine_length': estimate.get('length_mm'), 'machine_width': estimate.get('width_mm'),
                                'imposition_count': estimate.get('imposition_count')}.items():
@@ -2583,9 +2618,14 @@ def compute_project(project_id: str, requirement_no: str = "", *,
         if category == 'labor':
             continue
         if decision['gap']:
+            recommendation = recommend_operation_formula(step)
+            detail = '工序「%s」未关联计费公式，需选择公式或人工报价' % name
+            if recommendation.get('formula_code'):
+                detail += '。可核对推荐公式 %s（%s）' % (
+                    recommendation['formula_code'], recommendation['reason'])
             gaps.append({'code':('no_formula:'+category) if category else 'process_formula_missing',
                          'where':str(step.get('step_no')),
-                         'detail':'工序「%s」未关联计费公式，需选择公式或人工报价' % name})
+                         'detail':detail})
             continue
         codes = formula_codes_for(category)
         if not codes:
@@ -2593,7 +2633,12 @@ def compute_project(project_id: str, requirement_no: str = "", *,
                          "detail": "类别 %s 在 0903 里是手填列，本批没有公式" % category})
             continue
         selected = packaging_detail_cost.select(category, step.get('cost_parameters'))
-        entry = resolve_formula(selected or decision['formula_code'], rows=formula_rows)
+        try:
+            entry = resolve_formula(selected or decision['formula_code'], rows=formula_rows)
+        except CostError as exc:
+            if estimate_operation_labor(step, str(exc)):
+                continue
+            raise
         variables = dict(entry.get("defaults") or {})
         usage = _num(step.get('usage_qty')) if step.get('usage_qty') is not None else 1.0
         if step.get('usage_assumed'):
@@ -2632,6 +2677,8 @@ def compute_project(project_id: str, requirement_no: str = "", *,
             absent = [key for key in ('machine_length','machine_width','imposition_count')
                       if key in required and _num(variables.get(key)) is None]
             if absent:
+                if estimate_operation_labor(step, '公式缺排模参数：' + '、'.join(absent)):
+                    continue
                 gaps.append({'code':'process_parameters_missing','where':str(step.get('step_no')),
                              'detail':'部件工序缺排模参数：'+','.join(absent)})
                 line={'cost_category':category, 'part_code':step['part_code'],
@@ -2661,6 +2708,8 @@ def compute_project(project_id: str, requirement_no: str = "", *,
         if rate_code:
             rate_row = _rate_row(rate_code)
             if rate_row is None:
+                if estimate_operation_labor(step, '知识库缺工时或设备费率 ' + rate_code):
+                    continue
                 gaps.append({"code": "rate_missing:%s" % rate_code, "where": name,
                              "detail": "知识库缺费率 %s" % rate_code})
             else:
@@ -2668,8 +2717,15 @@ def compute_project(project_id: str, requirement_no: str = "", *,
                     variables["equipment_rate"] = _num(rate_row.get("value"))
                 else:
                     variables["labor_rate"] = _num(rate_row.get("value"))
-        result = evaluate_line(category, variables, formula_code=entry['formula_code'], rows=formula_rows)
+        try:
+            result = evaluate_line(category, variables, formula_code=entry['formula_code'], rows=formula_rows)
+        except CostError as exc:
+            if estimate_operation_labor(step, str(exc)):
+                continue
+            raise
         if result.get("gap"):
+            if estimate_operation_labor(step, result["gap"].get("detail") or '工序公式算不出金额'):
+                continue
             gaps.append(dict(result["gap"], where=result["gap"].get("where") or name))
         line = {"cost_category": category, "part_code": None, "part_name": name,
                 "formula_code": entry["formula_code"], "rate_code": rate_code,
@@ -2718,7 +2774,12 @@ def compute_project(project_id: str, requirement_no: str = "", *,
         variables = {"labor_seconds": seconds, "labor_rate": None,
                      "overhead_seconds": 0.0, "overhead_rate": overhead_rate or 0.0,
                      "quote_quantity": quantity, "step_no": step_no}
-        demo_formula_estimate = demo_step and (step.get('cost_parameters') or {}).get('demo_formula_estimate') is True
+        parameters = step.get('cost_parameters') or {}
+        for key in ('process_formula_candidate', 'process_formula_source', 'process_formula_reason',
+                    'process_formula_fallback_reason'):
+            if key in parameters:
+                variables[key] = parameters[key]
+        demo_formula_estimate = demo_step and parameters.get('demo_formula_estimate') is True
         if demo_formula_estimate:
             variables['demo_formula_estimate'] = True
         if step.get('step_no') in estimated_seconds:
@@ -2890,7 +2951,8 @@ def compute_project(project_id: str, requirement_no: str = "", *,
         # 路线版本 / BOM 指纹 / BOM 行数一起落库。字段名说的是"照着哪一版算的"，
         # 就必须在读接口那一刻**不再重取**（读侧的比对见 `load_cost()`）。
         "source_versions": {
-            **({'demo_cost_estimates': True} if demo_estimates else {}),
+            **({'demo_cost_estimates': True} if demo_estimates or any(
+                (step.get('cost_parameters') or {}).get('demo_formula_estimate') for step in steps) else {}),
             "loss_resolution_policy": LOSS_RESOLUTION_POLICY,
             "calculation_profile": CURRENT_PROFILE,
             "assembly_time_policy": packaging_assembly.TIME_POLICY,
