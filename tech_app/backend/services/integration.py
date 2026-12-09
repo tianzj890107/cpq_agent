@@ -17,6 +17,7 @@ process.compute / cost.compute 的确定性重算、前端 inline-analysis 的�
 from __future__ import annotations
 
 import json
+import threading
 from typing import Callable, List, Optional, Tuple
 
 from ..config import DATA_DIR
@@ -1091,6 +1092,39 @@ def confirm_process(project_id: str, user: Optional[dict] = None) -> Integration
     return plan
 
 
+_packaging_finance_send_locks = [threading.Lock() for _ in range(64)]
+
+
+def _send_packaging_to_finance(project_id: str, user: Optional[dict], *,
+                               product_name: str, note: str, target_type: str,
+                               target_role_code: str, target_user_id: str, token: str,
+                               draft: bool) -> IntegrationPlan:
+    from . import packaging_demo_flow, packaging_parts, packaging_process_confirmation
+
+    with _packaging_finance_send_locks[hash(project_id) % len(_packaging_finance_send_locks)]:
+        plan = load_plan(project_id)
+        confirmation = packaging_process_confirmation.status(project_id, plan=plan)
+        if not confirmation['confirmed']:
+            raise IntegrationFlowError('请先确认当前工艺')
+        if target_type != 'user' or not target_user_id:
+            raise IntegrationFlowError('请选择接收的报价人员')
+        handoff = plan.finance_handoff
+        if handoff and handoff.task_id:
+            parts = packaging_parts.load_business_parts(project_id) or {}
+            if (handoff.source_business_parts_hash == str(parts.get('business_parts_hash') or '')
+                    and handoff.source_process_confirmation_hash == confirmation['input_hash']
+                    and handoff.target_user_id == target_user_id):
+                return plan
+            raise IntegrationFlowError("已有报价人员交接任务，请先处理原任务，不重复派发", 409)
+
+        if not draft:
+            packaging_demo_flow.prepare_route(project_id, user or {}, confirmed_only=True)
+        return _send_packaging_finance_draft(
+            project_id, user, product_name=product_name, note=note, target_type=target_type,
+            target_role_code=target_role_code, target_user_id=target_user_id, token=token,
+            draft=draft)
+
+
 def send_to_finance(project_id: str, user: Optional[dict] = None, *,
                     product_name: str = "", note: str = "",
                     target_type: str = "", target_role_code: str = "",
@@ -1113,20 +1147,12 @@ def send_to_finance(project_id: str, user: Optional[dict] = None, *,
     # cost_review 反向依赖本模块，函数内延迟导入，避免形成导入环。
     packaging=((store.load_requirement(project_id) or {}).get('data') or {}).get('industry')=='packaging'
     if packaging:
-        from . import packaging_process_confirmation
-        if not packaging_process_confirmation.status(project_id)['confirmed']:
-            raise IntegrationFlowError('请先确认当前工艺')
-        if target_type != 'user' or not str(target_user_id or '').strip():
-            raise IntegrationFlowError('请选择接收的报价人员')
-    if packaging and not draft:
-        from . import packaging_demo_flow
-        packaging_demo_flow.prepare_route(project_id,user or {},confirmed_only=True)
-        return _send_packaging_finance_draft(project_id,user,product_name=product_name,note=note,
-            target_type=target_type,target_role_code=target_role_code,target_user_id=target_user_id,token=token,draft=False)
+        return _send_packaging_to_finance(
+            project_id, user, product_name=product_name, note=note, target_type=target_type,
+            target_role_code=target_role_code, target_user_id=str(target_user_id or '').strip(),
+            token=token, draft=draft)
     if draft:
-        return _send_packaging_finance_draft(project_id, user, product_name=product_name,
-            note=note, target_type=target_type, target_role_code=target_role_code,
-            target_user_id=target_user_id, token=token)
+        raise IntegrationFlowError("带缺口内部草稿交接仅支持包装项目")
     from . import cost_review
 
     username, display = _flow_actor(user)
@@ -1245,12 +1271,6 @@ def _send_packaging_finance_draft(project_id: str, user: Optional[dict], *, prod
         raise IntegrationFlowError(f"当前包装路线无法交接：{detail or '路线依据已变化'}。", 409)
     source_hash = str(parts.get("business_parts_hash") or "")
     confirmation_hash = str(plan.packaging_process_confirmation.get('input_hash') or '')
-    if plan.finance_handoff and plan.finance_handoff.task_id:
-        if (plan.finance_handoff.source_business_parts_hash == source_hash
-                and plan.finance_handoff.source_process_confirmation_hash == confirmation_hash
-                and plan.finance_handoff.target_user_id == str(target_user_id or '')):
-            return plan
-        raise IntegrationFlowError("已有报价人员交接任务，请先处理原任务，不重复派发")
     username, display = _flow_actor(user)
     title = product_name.strip() or str(data.get("packaging_product_name") or data.get("title")
                                       or requirement.get("title") or project_id)

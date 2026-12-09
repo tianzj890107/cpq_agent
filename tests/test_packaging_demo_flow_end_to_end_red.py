@@ -265,10 +265,29 @@ class DemoFlow(unittest.TestCase):
             # SQLite keeps a write transaction open after a constraint error unless the caller rolls back.
             with self.assertRaises(sqlite3.IntegrityError):
                 da_db.execute("INSERT INTO schema_meta(key, value) VALUES ('schema_version', '0')")
-            for _ in range(2):
+            baseline_versions = da_repo.packaging_route_versions(PID, REQ_NO)
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                requests = [pool.submit(client.post, url, json=request) for _ in range(2)]
+                for future in requests:
+                    response = future.result()
+                    self.assertEqual(200, response.status_code, response.text)
+                    self.assertEqual('fixture-finance', response.json()['finance']['task_id'])
+            sent_versions = da_repo.packaging_route_versions(PID, REQ_NO)
+            self.assertEqual(len(baseline_versions) + 1, len(sent_versions))
+
+            response = client.post(url, json=request)
+            self.assertEqual(200, response.status_code, response.text)
+            self.assertEqual('fixture-finance', response.json()['finance']['task_id'])
+            self.assertEqual(len(sent_versions), len(da_repo.packaging_route_versions(PID, REQ_NO)),
+                             '重试只能回读原任务，不能再次冻结包装路线')
+
+            with mock.patch.object(packaging_bom, 'build_bom', side_effect=sqlite3.OperationalError('database is locked')):
                 response = client.post(url, json=request)
                 self.assertEqual(200, response.status_code, response.text)
                 self.assertEqual('fixture-finance', response.json()['finance']['task_id'])
+                conflict = client.post(url, json={**request, 'target_user_id': '10'})
+                self.assertEqual(409, conflict.status_code, conflict.text)
+                self.assertIn('已有报价人员交接任务', conflict.json()['detail'])
             send.assert_called_once()
             snapshot = send.call_args.args[6]['tech_cost']
             payload = snapshot['requirement']
@@ -282,6 +301,12 @@ class DemoFlow(unittest.TestCase):
         with mock.patch.object(packaging_demo_inputs, 'prepare_processes', side_effect=AssertionError('工艺已确认')):
             result = packaging_demo_flow.run(PID, actor={'username': 'fixture-fi', 'role': 'finance_manager'})
         self.assertEqual(2, result['cost_projection']['counts']['parts_costed'])
+        before_retry = packaging_cost.load_cost(PID, REQ_NO)
+        self.assertTrue(before_retry['built'])
+        self.assertFalse(before_retry['stale'])
+        retry = integration.send_to_finance(PID, ACTOR, target_type='user', target_user_id='9')
+        self.assertEqual('fixture-finance', retry.finance_handoff.task_id)
+        self.assertEqual(before_retry, packaging_cost.load_cost(PID, REQ_NO))
         package = result['handoff_package']
         self.assertTrue(demo_completion_eligible(package))
         self.assertFalse(package['cost']['readiness']['formal_ready'])

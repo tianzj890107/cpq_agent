@@ -139,18 +139,23 @@ const cfToast=()=>{},cfPublishTaskEvent=()=>{},api=async(url,body)=>{calls.push(
         start = text.index('    sendPartsToPricing: {')
         end = text.index('    runAllPartProcesses:', start)
         action = text[start:end]
+        primary = js_function(FRONT / 'app.js', 'drawingPrimaryAction')
         out = self.node("""
 const currentProject='P', currentPackagingBusinessParts={business_parts:[{business_part_code:'A'}]};
 const window={PackagingHandoff:{current:()=>({confirmed:false})}}, allPartsProcessBusy=false;
+const drawingParsed=()=>true,packagingBusinessPartRows=doc=>doc.business_parts;
 const partsProcessComplete=()=>true,sendPackagingPartsToPricing=()=>{};
+""" + primary + """
 const actions=({""" + action + """});console.log(JSON.stringify(actions.sendPartsToPricing.getState()));
 """)
         self.assertFalse(out['visible'], '推荐齐全不等于工程师已经确认当前工艺')
+        self.assertEqual('aux', out['role'])
 
     def test_actual_confirm_action_only_confirms_then_reveals_send_on_same_page(self):
         text = (FRONT / 'app.js').read_text()
         actions = text[text.index('    confirmDrawingResult: {'):text.index('    runAllPartProcesses:', text.index('    confirmDrawingResult: {'))]
         helper = (FRONT / 'packaging-handoff.js').read_text()
+        primary = js_function(FRONT / 'app.js', 'drawingPrimaryAction')
         out = self.node("""
 const requests=[],nav=[],window={TechBoardRuntime:{refreshState(){}},TechEmbed:{requestNavigate:value=>nav.push(value)}};
 const currentProject='P',API='',allPartsProcessBusy=false;
@@ -163,7 +168,7 @@ if(url.endsWith('/confirm'))confirmed=true;
 return {ok:true,json:async()=>url.endsWith('/confirmation')?{ready:true,confirmed}:
 url.endsWith('/requirement')?{requirement:{data:{industry:'packaging'}}}:{}};
 };
-""" + helper + 'const actions=({' + actions + """});
+""" + primary + helper + 'const actions=({' + actions + """});
 (async()=>{
 await window.PackagingHandoff.refresh('P');const before=actions.sendPartsToPricing.getState();
 const result=await actions.confirmDrawingResult.run();
@@ -174,6 +179,7 @@ confirm:actions.confirmDrawingResult.getState(),requests,nav}));
         self.assertTrue(out['result']['ok'])
         self.assertFalse(out['before']['visible'])
         self.assertTrue(out['send']['visible'])
+        self.assertEqual('primary', out['send']['role'])
         self.assertFalse(out['confirm']['visible'])
         self.assertEqual([], out['nav'])
         self.assertEqual(['/api/projects/P/integration/process/confirm'],
