@@ -114,7 +114,7 @@ class PickerChrome(unittest.TestCase):
         if not chrome.exists(): self.skipTest('Chrome unavailable')
         code = (ROOT / 'tech_app/frontend/packaging-handoff.js').read_text()
         script = """
-const posts=[], events=[]; let confirmed=false, failList=false, failSend=false, releaseSend=null;
+const posts=[], events=[]; let confirmed=false, failList=false, failSend=false, plainError=false, releaseSend=null;
 window.TechBoardRuntime={refreshState(){},publish:(...args)=>events.push(args)};
 window.cpqAuth={api:async()=>{
  if(failList)throw Error('读取失败');
@@ -126,6 +126,7 @@ window.fetch=async(url,options={})=>{
  if(options.method==='POST'){
    posts.push({url,body:JSON.parse(options.body)});
    if(releaseSend!==null)await new Promise(resolve=>releaseSend=resolve);
+   if(plainError)return new Response('Internal Server Error',{status:500,headers:{'X-Trace-Id':'handoff-test'}});
    return {ok:!failSend,json:async()=>failSend?{detail:'发送失败'}:{finance:{task_id:'T'}}};
  }
  return {ok:true,json:async()=>({ready:true,confirmed})};
@@ -148,12 +149,17 @@ const check=(value,message)=>{if(!value)throw Error(message)};
  check(document.querySelector('.send').disabled&&!document.querySelector('.retry').hidden,'list error hidden');
  failList=false;document.querySelector('.retry').click();await tick();
  const user=document.querySelector('#pricingUser');user.value='90071992547409991';user.onchange();
+ plainError=true;document.querySelector('.send').click();await tick();
+ const plainMessage=document.querySelector('.ai-send-msg').textContent;
+ check(plainMessage.includes('技术工艺服务')&&plainMessage.includes('handoff-test'),'plain HTTP error hidden');
+ check(events.at(-1)[2].error===plainMessage,'plain HTTP error missing from conversation');
+ plainError=false;
  failSend=true;document.querySelector('.send').click();await tick();
  check(document.querySelector('.ai-send-msg').textContent==='发送失败','send failure invisible');
  failSend=false;releaseSend=()=>{};
  document.querySelector('.send').click();document.querySelector('.send').click();await tick();
- check(posts.length===2,'double click duplicated dispatch');
- check(posts[1].body.target_type==='user'&&posts[1].body.target_user_id==='90071992547409991','recipient lost precision');
+ check(posts.length===3,'double click duplicated dispatch');
+ check(posts[2].body.target_type==='user'&&posts[2].body.target_user_id==='90071992547409991','recipient lost precision');
  releaseSend();await tick();releaseSend=null;
  check(!document.querySelector('#packagingPricingDialog'),'success did not close picker');
  check(location.pathname.endsWith('/view.html'),'unexpected navigation');

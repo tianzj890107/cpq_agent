@@ -280,15 +280,15 @@ query_all = query
 
 def execute(sql: str, params: Sequence[Any] = (), *, conn: Optional[sqlite3.Connection] = None) -> sqlite3.Cursor:
     c = conn or get_conn()
-    cur = c.execute(sql, tuple(params))
-    c.commit()
-    return cur
+    # A failed SQLite statement can leave the reused connection holding the WAL write lock.
+    with c:
+        return c.execute(sql, tuple(params))
 
 
 def execute_many(sql: str, seq: Iterable[Sequence[Any]], *, conn: Optional[sqlite3.Connection] = None) -> None:
     c = conn or get_conn()
-    c.executemany(sql, [tuple(p) for p in seq])
-    c.commit()
+    with c:
+        c.executemany(sql, [tuple(p) for p in seq])
 
 
 def upsert(
