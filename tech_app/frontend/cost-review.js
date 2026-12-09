@@ -957,7 +957,7 @@ function crDisableActions() {
 function crPackagingCostNotice(data) {
   const cost=data?.packaging_cost || {};
   if (cost.stale) return '包装成本依据已变化，需要重新测算；当前金额不能作为正式报价。';
-  if (data?.ready && data?.reconciled && !data?.quantity_mismatch) {
+  if ((data?.ready || data?.estimate_ready) && data?.reconciled && !data?.quantity_mismatch) {
     return `全部零件与整单已完成估算测算；保留 ${(cost.gaps || []).length} 项来源/估算提示，不能作为正式报价。`;
   }
   return `包装成本有 ${(cost.gaps || []).length} 项缺口，当前仅为部分成本草稿，不能作为正式报价。`;
@@ -1348,10 +1348,12 @@ async function crRunAssembly() {
     crPublishTask('task-progress', { taskId: taskKey, label: label, status: 'running',
                                      progress: '整机成本已提交，正在测算…' });
     crData = await crPollTask(taskKey, card, label);
-    const partial = Boolean(crData?.packaging_cost && !crData.ready);
+    const partial = Boolean(crData?.packaging_cost && !(crData.ready || crData.estimate_ready));
     card.done(partial ? 'partial' : true);
-    crStatus(partial ? '公式成本已生成，但存在过期、缺失或对账问题，请查看明细。' : `${label}已测算`);
-    crPublishTask(partial ? 'task-partial' : 'task-completed', { taskId: taskKey, label: label, status: partial ? 'partial' : 'succeeded' });
+    const message = partial ? '公式成本已生成，但存在过期、缺失或对账问题，请查看明细。'
+      : crData?.estimate_ready ? '包装成本估算已完成，可以确认内部成本。' : `${label}已测算`;
+    crStatus(message);
+    crPublishTask(partial ? 'task-partial' : 'task-completed', { taskId: taskKey, label: label, status: partial ? 'partial' : 'succeeded', message });
     return true;
   } catch (error) {
     const interrupted = crTaskInterrupted(error);
@@ -1605,7 +1607,7 @@ const crLoadCoordinator = CPQCostReviewLoader.create({
     if(first){
       $cr('crNote').value = crData.review?.note || '';
       $cr('crQuantity').value = crData.packaging_cost ? (crData.quote_quantity ?? '') : crData.quantity || 1;
-      crTab = crRequestedView || (crData.ready ? 'total' : (crData.counts?.missing || []).length ? 'parts' : 'assembly');
+      crTab = crRequestedView || (crData.ready || crData.estimate_ready ? 'total' : (crData.counts?.missing || []).length ? 'parts' : 'assembly');
     }
     crRender();
     crStatus(crData.verification_pending ? '已显示保存的成本，正在核验…'
