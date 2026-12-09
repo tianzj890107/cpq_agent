@@ -60,9 +60,12 @@ class AutoCloseLoop(DemoFlow):
             result=packaging_demo_flow.run(PID,actor={'username':'FI1','role':'finance_manager'})
         self.assertTrue(result['ready'])
         self.assertTrue(result['processes']['reused'])
-        plan=integration.load_plan(PID)
-        self.assertTrue(plan.process_confirmed)
-        self.assertEqual('packaging',plan.process.part_class)
+        from tech_app.backend.services import packaging_route
+        route = packaging_route.load_route(PID, REQ_NO)
+        self.assertEqual('confirmed', route['status'])
+        self.assertTrue(route['steps'])
+        self.assertFalse(route['stale'])
+        self.assertFalse(result['human_confirmed'])
 
     def test_no_new_button_or_independent_start_api(self):
         from pathlib import Path
