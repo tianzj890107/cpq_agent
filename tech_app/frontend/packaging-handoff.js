@@ -6,9 +6,14 @@
   const endpoint = pid => `/api/projects/${encodeURIComponent(pid)}/integration/process`;
   async function request(url, options) {
     const response = await fetch(url, options);
-    const value = await response.json();
-    if (!response.ok) throw new Error(typeof value.detail === 'string' ? value.detail
-      : value.detail?.message || value.message || '操作失败，请重试');
+    const value = await response.json().catch(() => null);
+    if (!response.ok || !value) {
+      const detail = typeof value?.detail === 'string' ? value.detail
+        : value?.detail?.message || value?.message;
+      const trace = value?.trace_id || response.headers?.get('X-Trace-Id');
+      const message = detail || `技术工艺服务响应异常（HTTP ${response.status}），请稍后重试。`;
+      throw new Error(trace ? `${message} 追踪编号 ${trace}` : message);
+    }
     return value;
   }
   function notify() { window.TechBoardRuntime?.refreshState?.(); }

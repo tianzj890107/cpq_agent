@@ -14,6 +14,7 @@ import json
 import hashlib
 import math
 import re
+import sqlite3
 import threading
 import time
 import uuid
@@ -3797,12 +3798,17 @@ def integration_send_to_finance(project_id: str, body: IntegrationPublishBody,
     _require(user, auth.WRITE_ROLES if packaging else auth.MANAGER_ROLES, "需要负责项目的工艺人员权限")
     # 实现唯一：与 Agent 的 SendIntegrationToFinance 走同一份 services.integration，
     # 两个确认闸门与对外调用都在那里，路由只做权限与错误翻译。
-    plan = _bridge_call(
-        _integration_flow, integration.send_to_finance, project_id, user,
-        product_name=body.product_name, note=body.note,
-        target_type=body.target_type, target_role_code=body.target_role_code,
-        target_user_id=body.target_user_id, token=_sso_token(request),
-        waiver=body.waiver, draft=body.draft)
+    try:
+        plan = _bridge_call(
+            _integration_flow, integration.send_to_finance, project_id, user,
+            product_name=body.product_name, note=body.note,
+            target_type=body.target_type, target_role_code=body.target_role_code,
+            target_user_id=body.target_user_id, token=_sso_token(request),
+            waiver=body.waiver, draft=body.draft)
+    except sqlite3.OperationalError as exc:
+        if not re.match(r"database (?:table |schema )?is locked(?:$|:)", str(exc)):
+            raise
+        raise HTTPException(503, "技术工艺数据库正在写入，请稍后重新发送。") from exc
     # 任务创建与项目参与权在**同一处**完成（Spec `e2e-packaging-downstream-handoff-report.md`
     # §3.2）：指派到人时把他的参与权一并写下，他领取后打开 2.3 才不会是「项目不存在」。
     access = None

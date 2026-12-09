@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import pathlib
+import sqlite3
 import tempfile
 import sys
 import time
@@ -152,6 +153,23 @@ class DemoFlow(unittest.TestCase):
         self.assertTrue(all(row.get("poc_inputs", {}).get("mock") is True
                             for row in doc.get("business_parts") or []))
 
+    def test_failed_batch_write_rolls_back_all_rows(self):
+        rows = [('handoff-fixture', '0', ''), ('schema_version', '0', '')]
+        with self.assertRaises(sqlite3.IntegrityError):
+            da_db.execute_many("INSERT INTO schema_meta(key, value, updated_at) VALUES (?, ?, ?)", rows)
+        self.assertIsNone(da_db.query_one("SELECT key FROM schema_meta WHERE key = ?", (rows[0][0],)))
+        self.assertFalse(da_db.get_conn().in_transaction)
+
+    def test_failed_single_write_releases_other_connections(self):
+        with self.assertRaises(sqlite3.IntegrityError):
+            da_db.execute("INSERT INTO schema_meta(key, value) VALUES ('schema_version', '0')")
+        other = da_db.connect(self.db_file)
+        try:
+            other.execute("PRAGMA busy_timeout = 0")
+            other.execute("BEGIN IMMEDIATE")
+        finally:
+            other.close()
+
     def test_first_batch_remains_confirmable_after_a_later_part_triggers_demo_preparation(self):
         from cpq_packaging_quote import PricingError, demo_completion_eligible, price
         from fastapi import FastAPI
@@ -227,14 +245,28 @@ class DemoFlow(unittest.TestCase):
         endpoint = '/api/projects/{project_id}/integration/send-to-finance'
         app.add_api_route(endpoint, main.integration_send_to_finance, methods=['POST'])
         app.dependency_overrides[main.current_user] = lambda: ACTOR
-        with (TestClient(app) as client,
+        with (TestClient(app, raise_server_exceptions=False) as client,
               mock.patch.object(main.cost_flow, 'grant_task_project_access', return_value={}),
               mock.patch.object(integration.cpq_bridge, 'send_to_finance', return_value={
                   'task_id': 'fixture-finance', 'target_user_id': '9', 'target_username': 'fixture-fi',
               }) as send):
             request = {'target_type': 'user', 'target_user_id': '9'}
+            url = endpoint.format(project_id=PID)
+            conn = da_db.get_conn()
+            conn.execute('BEGIN IMMEDIATE')
+            try:
+                blocked = client.post(url, json=request)
+            finally:
+                conn.rollback()
+            self.assertEqual(503, blocked.status_code, blocked.text)
+            self.assertIn('数据库正在写入', blocked.json()['detail'])
+            send.assert_not_called()
+
+            # SQLite keeps a write transaction open after a constraint error unless the caller rolls back.
+            with self.assertRaises(sqlite3.IntegrityError):
+                da_db.execute("INSERT INTO schema_meta(key, value) VALUES ('schema_version', '0')")
             for _ in range(2):
-                response = client.post(endpoint.format(project_id=PID), json=request)
+                response = client.post(url, json=request)
                 self.assertEqual(200, response.status_code, response.text)
                 self.assertEqual('fixture-finance', response.json()['finance']['task_id'])
             send.assert_called_once()
